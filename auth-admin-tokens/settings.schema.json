@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Admin token digest settings",
+  "description": "The settings document is an object holding the SHA-256 digest of the admin token as 64 lowercase hex characters, or a list of 1 to 8 distinct such digests (any one of those tokens is accepted, so a token can be rotated without a gap), and nothing else. The digest of an empty token is refused. Configure digests, never the token. Two earlier shapes are still read and converted to that object when the plugin opens: a bare digest string, and a 1.5 object holding the token itself (which may be written as a secret reference).",
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "writeOnly": true,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": { "const": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+    }
+  },
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "writeOnly": true,
+          "oneOf": [
+            { "$ref": "#/$defs/digest" },
+            {
+              "type": "array",
+              "writeOnly": true,
+              "items": { "$ref": "#/$defs/digest" },
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true
+            }
+          ]
+        }
+      },
+      "required": ["sha256"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(\t[\t ]*)?[!-~]([\t -~]*[!-~])?$",
+          "writeOnly": true
+        }
+      },
+      "required": ["token"],
+      "additionalProperties": false
+    },
+    {
+      "type": "string",
+      "writeOnly": true,
+      "pattern": "^[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*[0-9a-fA-F]{64}[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$",
+      "not": {
+        "pattern": "[eE]3[bB]0[cC]44298[fF][cC]1[cC]149[aA][fF][bB][fF]4[cC]8996[fF][bB]92427[aA][eE]41[eE]4649[bB]934[cC][aA]495991[bB]7852[bB]855"
+      }
+    }
+  ]
+}

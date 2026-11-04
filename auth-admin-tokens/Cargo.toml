@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-auth-admin-tokens"
+version = "1.6.0"
+publish.workspace = true  # linked into busbar at a pinned rev, or shipped as a signed tarball; never to crates.io
+edition.workspace = true
+rust-version.workspace = true
+description = "The built-in `admin-tokens` admin-auth plugin for busbar: the single operator admin token, presented as an Authorization Bearer and compared in constant time."
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+# rlib only: the logic and its `PLUGIN` header. A build that LINKS this crate registers `PLUGIN` as its
+# `admin-tokens` row (no symbol is exported from here); the dropped-in cdylib is
+# `busbar-auth-admin-tokens-plugin` (same repo), which exports the same header as `busbar_plugin`.
+crate-type = ["rlib"]
+
+[features]
+# Test-only (`[workspace.metadata.busbar] test-only-features`): the SDK host side the plugin crate's wire golden
+# recorder drives this image over. Never in a release build.
+golden = ["busbar-plugin-sdk/host"]
+
+[dependencies]
+# The one busbar crate this plugin names: the plugin SDK, named by the `.busbar-ref` tag in the workspace root;
+# Cargo.lock records the commit.
+# Feature `json` supplies the zero-copy borrowed RFC 8259 reader for legacy settings migration;
+# the runtime settings reader is hand-written and takes no JSON crate.
+busbar-plugin-sdk = { workspace = true, features = ["codec", "json"] }
+serde = { workspace = true }
+
+[dev-dependencies]
+# Dev-only: the schema test validates the embedded schema against representative documents. Its
+# JSON parser is transitive only (deny.toml DEP-3 wrapper row); this crate reads and writes
+# documents through busbar-plugin-sdk::json.
+jsonschema = { workspace = true }
+# Compare parsed crate attributes in the unsafe-code policy test.
+syn = { workspace = true, features = ["extra-traits"] }
