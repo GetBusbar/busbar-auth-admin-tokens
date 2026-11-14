@@ -490,6 +490,22 @@ pub(crate) const STATEMENT: Statement = with_tail(
 
 /// The door: `door::door`, the plugin's `DoorFn`. A build that links this crate registers it as the
 /// `admin-tokens` row; `busbar-auth-admin-tokens-plugin` exports it as `busbar_plugin_door`.
+// busbar:request-path
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::disallowed_macros,
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        clippy::redundant_clone,
+        clippy::format_push_string,
+        clippy::needless_collect,
+        clippy::or_fun_call,
+        clippy::needless_pass_by_value,
+        clippy::allow_attributes,
+        clippy::allow_attributes_without_reason
+    )
+)]
 mod door {
     busbar_contract::auth_verify_door!(super::AdminTokens, super::STATEMENT);
 }
