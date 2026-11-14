@@ -25,8 +25,8 @@
 use busbar_contract::abi::auth::{AuthPoints, AuthTail};
 use busbar_contract::abi::mechanism::door::{MarkWord, Statement};
 use busbar_contract::abi::sdk::auth_door::{
-    carrier, verify_tail, with_operator, with_tail, Answer, Strip, Verdict, VerifiedIdentity,
-    VerifyOp, VerifyPlugin, VerifyView,
+    carrier, strip_field, verify_tail, with_operator, with_tail, Answer, Strip, Verdict,
+    VerifiedIdentity, VerifyOp, VerifyPlugin, VerifyView,
 };
 use busbar_contract::abi::sdk::door::statement;
 use busbar_contract::abi::sdk::hmac::sha256;
@@ -129,9 +129,8 @@ fn token_matches(token: &str, configured_hash: &str) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = sha256(&[token.as_bytes()]);
     let mut hex = Zeroizing::new([0u8; DIGEST_HEX_LEN]);
-    for (i, h) in hex.iter_mut().enumerate() {
-        let b = digest[i / 2];
-        *h = HEX[usize::from(if i % 2 == 0 { b >> 4 } else { b & 0xf })];
+    for (pair, &b) in hex.as_chunks_mut::<2>().0.iter_mut().zip(digest.iter()) {
+        *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
     constant_time_eq(&hex, configured_hash)
 }
@@ -360,10 +359,27 @@ impl VerifyPlugin for AdminTokens {
     /// matches only if every copy does. Whatever the verdict, both lines are named for the transport
     /// to strip: they are this module's credential lines.
     fn verify_ticketed(&self, request: &VerifyView<'_>, _op: &VerifyOp) -> Poll<Answer> {
-        // Release the lock before parsing carriers or invoking arbitrary tracing subscribers.
-        let digest: Zeroizing<String> = self.digest().clone();
-        let mut bearers = Vec::new();
-        let mut headers = Vec::new();
+        // Snapshot the digest and release the lock before parsing carriers or invoking arbitrary
+        // tracing subscribers. The snapshot is a wiping stack copy, not a heap clone: the held
+        // digest is always `DIGEST_HEX_LEN` hex characters (`digest_of`); anything else is judged
+        // against an empty digest, which no presented token's digest ever equals.
+        let mut snapshot = Zeroizing::new([0u8; DIGEST_HEX_LEN]);
+        let whole = {
+            let held = self.digest();
+            let held = held.as_bytes();
+            let whole = held.len() == DIGEST_HEX_LEN;
+            if whole {
+                snapshot.copy_from_slice(held);
+            }
+            whole
+        };
+        let digest = if whole {
+            std::str::from_utf8(&snapshot[..]).unwrap_or_default()
+        } else {
+            ""
+        };
+        let mut bearers = Copies::new();
+        let mut headers = Copies::new();
         for (name, value) in request.lines() {
             if name.eq_ignore_ascii_case(AUTHORIZATION_HEADER.as_bytes()) {
                 bearers.extend(bearer_line(value));
@@ -371,14 +387,72 @@ impl VerifyPlugin for AdminTokens {
                 headers.extend(header_line(value));
             }
         }
-        let verdict = judge(digest.as_str(), &bearers, &headers, token_matches);
+        let verdict = judge(
+            digest,
+            bearers.as_slice(),
+            headers.as_slice(),
+            token_matches,
+        );
         Poll::Ready(Answer {
-            strips: vec![
-                Strip::field(AUTHORIZATION_HEADER),
-                Strip::field(ADMIN_TOKEN_HEADER),
-            ],
+            fixed_strips: STRIPS,
             ..verdict.into()
         })
+    }
+}
+
+/// The lines every answer names for the transport to strip, whatever the verdict: this module's
+/// two credential lines, as a `const` list so an answer allocates none.
+const STRIPS: &[Strip] = &[
+    strip_field(AUTHORIZATION_HEADER),
+    strip_field(ADMIN_TOKEN_HEADER),
+];
+
+/// The presented copies of one carrier, in order: inline for the usual one or two lines, spilled to
+/// the heap only for a request repeating a carrier more often, so the common verify collects its
+/// carriers without allocating.
+struct Copies<'a> {
+    /// The first [`Copies::INLINE`] copies, while nothing has spilled.
+    inline: [&'a str; Copies::INLINE],
+    /// How many of `inline` are filled.
+    len: usize,
+    /// Every copy, once more than [`Copies::INLINE`] were presented.
+    spilled: Vec<&'a str>,
+}
+
+impl<'a> Copies<'a> {
+    /// How many copies are held without allocating.
+    const INLINE: usize = 2;
+
+    const fn new() -> Self {
+        Self {
+            inline: [""; Self::INLINE],
+            len: 0,
+            spilled: Vec::new(),
+        }
+    }
+
+    /// Append `copy`, if any.
+    fn extend(&mut self, copy: Option<&'a str>) {
+        let Some(copy) = copy else { return };
+        if self.spilled.is_empty() && self.len < Self::INLINE {
+            self.inline[self.len] = copy;
+            self.len += 1;
+        } else {
+            if self.spilled.is_empty() {
+                self.spilled.reserve(Self::INLINE * 2);
+                self.spilled.extend_from_slice(&self.inline[..self.len]);
+            }
+            self.spilled.push(copy);
+        }
+    }
+
+    /// Every copy, in the order presented.
+    fn as_slice(&self) -> &[&'a str] {
+        if self.spilled.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.spilled
+        }
     }
 }
 
