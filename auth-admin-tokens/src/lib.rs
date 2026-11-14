@@ -236,7 +236,7 @@ fn settings_text(settings: &[u8]) -> Option<Zeroizing<String>> {
         if !(c.is_whitespace() || c.is_ascii_hexdigit()) {
             return None;
         }
-        text.push(c);
+        busbar_contract::secure::append_str(&mut text, c.encode_utf8(&mut [0; 4]));
     }
     Some(text)
 }
