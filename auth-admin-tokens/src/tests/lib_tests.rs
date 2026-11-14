@@ -634,9 +634,7 @@ fn a_digest_with_or_without_json_escapes_reads_the_same() {
         format!("\"\u{a0}{h}\\u2003\\u000B\\u000b\""),
     ] {
         assert_eq!(
-            digest_of(settings.as_bytes())
-                .as_deref()
-                .map(String::as_str),
+            digest_of(settings.as_bytes()).as_deref(),
             Ok(h.as_str()),
             "{settings:?}"
         );
@@ -741,7 +739,7 @@ fn the_settings_decoder_agrees_with_a_json_parser() {
     for settings in documents {
         let ours = digest_of(settings.as_bytes()).ok();
         assert_eq!(
-            ours.as_deref().map(String::as_str),
+            ours.as_deref(),
             parsed(settings.as_bytes()).as_deref(),
             "{settings:?}"
         );

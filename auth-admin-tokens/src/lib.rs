@@ -32,8 +32,8 @@ use busbar_contract::abi::sdk::door::statement;
 use busbar_contract::abi::sdk::hmac::sha256;
 use busbar_contract::abi::sdk::life::Refusal;
 use busbar_contract::constant_time_eq;
+use busbar_contract::secure::{SecureArray, SecureString};
 use std::task::Poll;
-use zeroize::Zeroizing;
 
 /// The fixed principal id the operator admin token identifies as. The built-in operator credential
 /// carries FULL admin scope by definition (it is the root credential the deployment was born with);
@@ -128,7 +128,7 @@ fn judge(
 fn token_matches(token: &str, configured_hash: &str) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = sha256(&[token.as_bytes()]);
-    let mut hex = Zeroizing::new([0u8; DIGEST_HEX_LEN]);
+    let mut hex = SecureArray::<DIGEST_HEX_LEN>::zeroed();
     for (pair, &b) in hex.as_chunks_mut::<2>().0.iter_mut().zip(digest.iter()) {
         *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
@@ -183,13 +183,13 @@ const EMPTY_TOKEN_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 ///
 /// # Errors
 /// [`NOT_A_DIGEST`]; [`EMPTY_TOKEN`] for the digest of an empty token.
-pub(crate) fn digest_of(settings: &[u8]) -> Result<Zeroizing<String>, &'static str> {
+pub(crate) fn digest_of(settings: &[u8]) -> Result<SecureString, &'static str> {
     let text = settings_text(settings).ok_or(NOT_A_DIGEST)?;
     let digest = text.trim();
     if digest.len() != DIGEST_HEX_LEN || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(NOT_A_DIGEST);
     }
-    let digest = Zeroizing::new(digest.to_ascii_lowercase());
+    let digest = SecureString::from(digest.to_ascii_lowercase());
     if digest.as_str() == EMPTY_TOKEN_SHA256 {
         return Err(EMPTY_TOKEN);
     }
@@ -206,13 +206,13 @@ pub(crate) fn digest_of(settings: &[u8]) -> Result<Zeroizing<String>, &'static s
 /// Any other character, escape or code point (`\"`, `\\`, `\/`, `\b`, a surrogate, a raw control
 /// character) is refused (`None`): it could never be part of a digest, so the refusal is the one
 /// [`digest_of`] would reach anyway.
-fn settings_text(settings: &[u8]) -> Option<Zeroizing<String>> {
+fn settings_text(settings: &[u8]) -> Option<SecureString> {
     let document = std::str::from_utf8(settings).ok()?;
     let body = document
         .trim_matches([' ', '\t', '\n', '\r'])
         .strip_prefix('"')?
         .strip_suffix('"')?;
-    let mut text = Zeroizing::new(String::with_capacity(body.len()));
+    let mut text = SecureString::with_capacity(body.len());
     let mut chars = body.chars();
     while let Some(c) = chars.next() {
         let c = match c {
@@ -236,7 +236,7 @@ fn settings_text(settings: &[u8]) -> Option<Zeroizing<String>> {
         if !(c.is_whitespace() || c.is_ascii_hexdigit()) {
             return None;
         }
-        busbar_contract::secure::append_str(&mut text, c.encode_utf8(&mut [0; 4]));
+        text.push(c);
     }
     Some(text)
 }
@@ -300,12 +300,12 @@ fn note_no_token(line: &str) {
 ///
 /// `Debug` is implemented by hand and never prints the digest.
 pub(crate) struct AdminTokens {
-    configured_hash: std::sync::RwLock<Zeroizing<String>>,
+    configured_hash: std::sync::RwLock<SecureString>,
 }
 
 impl AdminTokens {
     /// The digest this instance judges against now.
-    fn digest(&self) -> std::sync::RwLockReadGuard<'_, Zeroizing<String>> {
+    fn digest(&self) -> std::sync::RwLockReadGuard<'_, SecureString> {
         self.configured_hash
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -363,7 +363,7 @@ impl VerifyPlugin for AdminTokens {
         // tracing subscribers. The snapshot is a wiping stack copy, not a heap clone: the held
         // digest is always `DIGEST_HEX_LEN` hex characters (`digest_of`); anything else is judged
         // against an empty digest, which no presented token's digest ever equals.
-        let mut snapshot = Zeroizing::new([0u8; DIGEST_HEX_LEN]);
+        let mut snapshot = SecureArray::<DIGEST_HEX_LEN>::zeroed();
         let whole = {
             let held = self.digest();
             let held = held.as_bytes();
