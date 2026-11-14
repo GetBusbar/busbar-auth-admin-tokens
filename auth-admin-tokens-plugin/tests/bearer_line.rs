@@ -98,7 +98,7 @@ fn spelled(a: &VerifyAnswer) -> String {
         other => format!("{other:?}"),
     };
     let mut strips: Vec<&str> = a.strips.iter().map(|s| s.name.as_ref()).collect();
-    strips.sort_unstable();
+    strips.sort();
     format!("{verdict} [{}]", strips.join(", "))
 }
 
