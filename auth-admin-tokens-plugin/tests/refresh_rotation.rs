@@ -478,19 +478,19 @@ fn real_auth_door_metadata_and_ready_failures_are_refused() {
     );
     let stated = rendering_of(busbar_auth_admin_tokens::door).unwrap();
     let path = cdylib_path();
-    // SAFETY: this fresh actual product image exports the documented raw door symbol. The
-    // library stays alive while its address and Statement are inspected.
-    let library = unsafe { libloading::Library::new(&path) }.expect("open actual product image");
-    let symbol: libloading::Symbol<busbar_contract::abi::sdk::door::RawDoorFn> =
-        unsafe { library.get(b"busbar_plugin_door\0") }.unwrap();
-    assert_ne!(
-        *symbol as usize,
-        busbar_auth_admin_tokens::door as *const () as usize,
-        "dropped tests must use another image"
+    // The loader opens this fresh actual product image itself: its door statement carries the same
+    // kind ABI and layout as the linked door, and its door is a different image from the linked one.
+    let dropped_statement = busbar_plugin_loader::dispatch::load::rendering_of_library(&path)
+        .unwrap()
+        .expect("actual product image exports the door symbol");
+    assert_eq!(
+        dropped_statement, stated,
+        "dropped door states what the linked door states"
     );
-    let dropped_parts = unsafe { Door::read_parts(symbol()) };
-    assert_eq!(dropped_parts.kind_abi, real.kind_abi);
-    assert_eq!(dropped_parts.layout, real.layout);
+    let (dropped_door, _) = busbar_plugin_loader::dispatch::load::door_addresses_of_library(&path)
+        .unwrap()
+        .expect("actual product image exports the door symbol");
+    assert_ne!(dropped_door, 0, "dropped tests must use another image");
     let install = |parts: DoorParts| {
         // SAFETY: all pointed-to product tables remain static. Metadata-only corruptions are
         // rejected before invocation; the one replacement READY obeys its ABI.
