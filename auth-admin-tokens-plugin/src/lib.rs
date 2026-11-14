@@ -29,9 +29,5 @@ pub use busbar_auth_admin_tokens::{door, MACRO_DOOR};
     )
 )]
 mod exported {
-    #[expect(
-        unsafe_code,
-        reason = "boot: export_door! emits the image's one #[no_mangle] door symbol"
-    )]
     busbar_contract::export_door!(busbar_auth_admin_tokens::door);
 }
