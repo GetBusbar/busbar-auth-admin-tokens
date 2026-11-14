@@ -1102,3 +1102,43 @@ fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
     assert_eq!(bearer_line(b"Bearer tok\ten"), Some("tok\ten"));
     assert_eq!(bearer_line(b"bearer the-token"), Some("the-token"));
 }
+
+/// The presented token's hex digest is the lower-case SHA-256 hex of its bytes, at every length
+/// across the block boundaries: it matches that digest, and no digest differing in any one nibble.
+#[test]
+fn token_matches_is_the_lower_hex_sha256_of_the_token() {
+    for len in 0..=200 {
+        let token: String = (0..len)
+            .map(|i| char::from(b'!' + (i % 90) as u8))
+            .collect();
+        let digest = hash(&token);
+        assert!(token_matches(&token, &digest), "len {len}");
+        for at in 0..digest.len() {
+            let mut other = digest.clone().into_bytes();
+            other[at] = if other[at] == b'0' { b'1' } else { b'0' };
+            let other = String::from_utf8(other).expect("hex");
+            assert!(!token_matches(&token, &other), "len {len}, nibble {at}");
+        }
+        assert!(
+            !token_matches(&token, &digest.to_ascii_uppercase())
+                || !digest.bytes().any(|b| b.is_ascii_alphabetic())
+        );
+    }
+}
+
+/// A carrier's copies are held in the order presented, inline for the first two and spilled past
+/// them, with an absent line never held.
+#[test]
+fn copies_keep_every_presented_line_in_order_inline_then_spilled() {
+    let all = ["a", "b", "c", "d", "e", "f"];
+    for n in 0..=all.len() {
+        let mut copies = Copies::new();
+        copies.extend(None);
+        for &line in &all[..n] {
+            copies.extend(Some(line));
+            copies.extend(None);
+        }
+        assert_eq!(copies.as_slice(), &all[..n]);
+        assert_eq!(copies.spilled.is_empty(), n <= Copies::INLINE, "{n}");
+    }
+}
