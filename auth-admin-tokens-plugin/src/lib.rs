@@ -6,13 +6,9 @@
 //! ONE symbol, `busbar_plugin_door` (`export_door!`). The logic crate holds no `unsafe` and exports
 //! nothing, so a build that links it carries no door symbol.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 pub use busbar_auth_admin_tokens::{door, MACRO_DOOR};
 
-/// The exported door: the macro's `#[no_mangle]` symbol is the one exemption.
-#[allow(unsafe_code)]
-mod exported {
-    busbar_contract::export_door!(busbar_auth_admin_tokens::door);
-}
+busbar_contract::export_door!(busbar_auth_admin_tokens::door);
