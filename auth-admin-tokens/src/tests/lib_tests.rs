@@ -10,6 +10,11 @@ fn hash(s: &str) -> String {
     sha256_hex(s.as_bytes())
 }
 
+/// The settings document for the digest `d`: the object the plugin takes.
+fn settings_of(d: &str) -> String {
+    format!("{{\"sha256\":\"{d}\"}}")
+}
+
 /// The fold over at most one line per carrier, as `verify` runs it.
 fn fold(configured_hash: &str, bearer: Option<&str>, header: Option<&str>) -> Verdict {
     judge(
@@ -53,7 +58,7 @@ fn a_jws_shaped_configured_token_identifies() {
         Verdict::Identity(p) => assert_eq!(p.subject, ADMIN_TOKENS_PRINCIPAL_ID),
         other => panic!("expected Identity, got {other:?}"),
     }
-    let settings = format!("\"{h}\"");
+    let settings = settings_of(&h);
     let plugin = <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[])
         .expect("a digest opens");
     match fold(&plugin.digest(), Some(token), None) {
@@ -122,20 +127,41 @@ fn a_blank_or_non_text_admin_header_is_absent() {
 fn open_refuses_settings_that_are_not_a_sha256_hex_digest() {
     let h = hash("secret");
     for settings in [
-        "".to_string(),
-        "\"\"".to_string(),
-        "\"   \"".to_string(),
-        "\"secret\"".to_string(),
-        format!("\"{}\"", &h[..63]),
-        format!("\"{h}0\""),
-        format!("\"{}\"", "zz".repeat(32)),
-        h.clone(),
-        format!("{{\"token\":\"{h}\"}}"),
+        settings_of(""),
+        settings_of("   "),
+        settings_of("secret"),
+        settings_of(&h[..63]),
+        settings_of(&format!("{h}0")),
+        settings_of(&"zz".repeat(32)),
+        settings_of(&h.to_ascii_uppercase()),
+        settings_of(&format!(" {h}")),
+        settings_of(&format!("{h}\\n")),
     ] {
         let err = <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[])
             .err()
             .unwrap_or_else(|| panic!("{settings:?} opened"));
-        assert_eq!(err, Refusal::failed(NOT_A_DIGEST));
+        assert_eq!(err, Refusal::failed(NOT_A_DIGEST), "{settings:?}");
+    }
+    // Not the object this plugin takes: refused as the wrong shape, never echoed.
+    for settings in [
+        String::new(),
+        "null".to_string(),
+        "{}".to_string(),
+        "\"secret\"".to_string(),
+        format!("\"{h}\""),
+        h.clone(),
+        format!("{{\"token\":\"{h}\"}}"),
+        format!("{{\"sha256\":\"{h}\",\"extra\":1}}"),
+        format!("{{\"sha256\":\"{h}\",\"sha256\":\"{h}\"}}"),
+        format!("{{\"SHA256\":\"{h}\"}}"),
+        format!("{{\"sha256\":[\"{h}\"]}}"),
+        "{\"sha256\":null}".to_string(),
+        format!("[{{\"sha256\":\"{h}\"}}]"),
+    ] {
+        let err = <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[])
+            .err()
+            .unwrap_or_else(|| panic!("{settings:?} opened"));
+        assert_eq!(err, Refusal::failed(SETTINGS_SHAPE), "{settings:?}");
     }
 }
 
@@ -144,8 +170,8 @@ fn open_refuses_settings_that_are_not_a_sha256_hex_digest() {
 fn open_refuses_the_digest_of_an_empty_token() {
     let d = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     assert_eq!(hash(""), d);
-    for digest in [d.to_string(), d.to_ascii_uppercase(), format!(" {d}\\n")] {
-        let settings = format!("\"{digest}\"");
+    {
+        let settings = settings_of(d);
         let err = <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[])
             .err()
             .unwrap_or_else(|| panic!("{settings:?} opened"));
@@ -155,11 +181,11 @@ fn open_refuses_the_digest_of_an_empty_token() {
     }
 }
 
-/// The digest opens with surrounding whitespace and in either case.
+/// The object opens with JSON whitespace around it and its members, and holds the lower-case digest.
 #[test]
-fn open_takes_the_digest_trimmed_in_either_case() {
+fn open_takes_the_object_with_json_whitespace() {
     let h = hash("secret");
-    let settings = format!("\"  {}\\n\"", h.to_ascii_uppercase());
+    let settings = format!(" \r\n\t{{ \"sha256\" \n:\t \"{h}\" }}\n ");
     let plugin =
         <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[]).expect("opens");
     assert_eq!(plugin.digest().as_str(), h);
@@ -232,7 +258,7 @@ fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
 #[test]
 fn debug_never_prints_the_configured_digest() {
     let h = hash("secret");
-    let settings = format!("\"{h}\"");
+    let settings = settings_of(&h);
     let plugin =
         <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[]).expect("opens");
     let shown = format!("{plugin:?}");
@@ -344,7 +370,8 @@ fn an_admin_token_never_appears_in_logs_or_errors() {
     for settings in [
         TOKEN.to_string(),
         format!("\"{TOKEN}\""),
-        format!("\"{}\"", hash("")),
+        settings_of(TOKEN),
+        settings_of(&hash("")),
         format!("{{\"token\": \"{TOKEN}\"}}"),
     ] {
         match digest_of(settings.as_bytes()) {
@@ -357,7 +384,7 @@ fn an_admin_token_never_appears_in_logs_or_errors() {
         }
     }
 
-    let plugin = <AdminTokens as VerifyPlugin>::open_refusing(format!("\"{h}\"").as_bytes(), &[])
+    let plugin = <AdminTokens as VerifyPlugin>::open_refusing(settings_of(&h).as_bytes(), &[])
         .expect("opens");
     surfaces.push(format!("{plugin:?}"));
     surfaces.extend(cap.messages());
@@ -384,7 +411,7 @@ fn statement_concurrency_is_1024() {
 #[test]
 fn a_settings_refusal_is_an_instance_relative_settings_line() {
     use busbar_contract::abi::mechanism::lifecycle::{check_validate_refusal, refusal_lines};
-    for refusal in [NOT_A_DIGEST, EMPTY_TOKEN] {
+    for refusal in [SETTINGS_SHAPE, NOT_A_DIGEST, EMPTY_TOKEN] {
         assert!(refusal.starts_with("settings: "), "{refusal}");
         assert!(
             check_validate_refusal(refusal.as_bytes()).is_ok(),
@@ -406,12 +433,12 @@ fn a_settings_refusal_is_an_instance_relative_settings_line() {
 fn a_refused_refresh_is_logged_and_keeps_the_digest() {
     const RAW: &str = "REFRESH-RAW-TOKEN-5c1e";
     let h = hash("secret");
-    let plugin = <AdminTokens as VerifyPlugin>::open_refusing(format!("\"{h}\"").as_bytes(), &[])
+    let plugin = <AdminTokens as VerifyPlugin>::open_refusing(settings_of(&h).as_bytes(), &[])
         .expect("opens");
     let cap = LogCapture::capturing_debug();
     tracing::subscriber::with_default(cap.subscriber(), || {
         assert_eq!(
-            plugin.reload(format!("\"{RAW}\"").as_bytes(), &[]),
+            plugin.reload(settings_of(&RAW).as_bytes(), &[]),
             Err(Refusal::failed(NOT_A_DIGEST))
         );
     });
@@ -424,7 +451,7 @@ fn a_refused_refresh_is_logged_and_keeps_the_digest() {
     // A refused refresh leaves the old digest in force, so it is logged at WARN, not routine info.
     let cap = LogCapture::default();
     tracing::subscriber::with_default(cap.subscriber(), || {
-        assert!(plugin.reload(format!("\"{RAW}\"").as_bytes(), &[]).is_err());
+        assert!(plugin.reload(settings_of(&RAW).as_bytes(), &[]).is_err());
     });
     assert_eq!(
         cap.messages().len(),
@@ -441,10 +468,7 @@ fn a_refused_refresh_is_logged_and_keeps_the_digest() {
     let rotated = hash("rotated");
     let cap = LogCapture::capturing_debug();
     tracing::subscriber::with_default(cap.subscriber(), || {
-        assert_eq!(
-            plugin.reload(format!("\"{rotated}\"").as_bytes(), &[]),
-            Ok(0)
-        );
+        assert_eq!(plugin.reload(settings_of(&rotated).as_bytes(), &[]), Ok(0));
     });
     assert_eq!(plugin.digest().as_str(), rotated);
     assert!(cap.messages().is_empty(), "{:?}", cap.messages());
@@ -487,7 +511,7 @@ fn the_presented_token_uses_a_wiping_digest_with_unchanged_hash_bytes() {
 fn the_held_digest_is_a_wiping_holder_that_a_reload_replaces() {
     fn wipes<T: zeroize::ZeroizeOnDrop>(_: &T) {}
     let first = hash("first");
-    let settings = format!("\"{first}\"");
+    let settings = settings_of(&first);
     let plugin =
         <AdminTokens as VerifyPlugin>::open_refusing(settings.as_bytes(), &[]).expect("opens");
     {
@@ -497,10 +521,7 @@ fn the_held_digest_is_a_wiping_holder_that_a_reload_replaces() {
     }
     wipes(&digest_of(settings.as_bytes()).expect("a digest"));
     let second = hash("second");
-    assert_eq!(
-        plugin.reload(format!("\"{second}\"").as_bytes(), &[]),
-        Ok(0)
-    );
+    assert_eq!(plugin.reload(settings_of(&second).as_bytes(), &[]), Ok(0));
     assert_eq!(plugin.digest().as_str(), second);
     assert_eq!(
         fold(&plugin.digest(), Some("first"), None),
@@ -589,9 +610,8 @@ fn a_carrier_on_several_lines_matches_only_if_every_copy_does() {
 #[test]
 fn a_poisoned_digest_lock_still_judges_and_rotates() {
     let first = hash("first");
-    let plugin =
-        <AdminTokens as VerifyPlugin>::open_refusing(format!("\"{first}\"").as_bytes(), &[])
-            .expect("opens");
+    let plugin = <AdminTokens as VerifyPlugin>::open_refusing(settings_of(&first).as_bytes(), &[])
+        .expect("opens");
     let panicked = std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -608,30 +628,20 @@ fn a_poisoned_digest_lock_still_judges_and_rotates() {
         Verdict::Identity(_)
     ));
     let second = hash("second");
-    assert_eq!(
-        plugin.reload(format!("\"{second}\"").as_bytes(), &[]),
-        Ok(0)
-    );
+    assert_eq!(plugin.reload(settings_of(&second).as_bytes(), &[]), Ok(0));
     assert_eq!(plugin.digest().as_str(), second);
 }
 
-/// The settings string decodes to the same digest whether or not it escapes any of it: raw, with
-/// JSON whitespace around the string, with escaped whitespace inside it, with a digit or every
-/// character `\u`-escaped (either hex case), and with Unicode whitespace raw or escaped.
+/// The object reads to the same digest wherever JSON allows whitespace: around the object, around
+/// the key, around the colon, and before the closing brace.
 #[test]
-fn a_digest_with_or_without_json_escapes_reads_the_same() {
+fn an_object_with_json_whitespace_reads_the_same() {
     let h = hash("secret");
-    let mut every_char_escaped = String::new();
-    for c in h.chars() {
-        every_char_escaped += &format!("\\u{:04X}", u32::from(c));
-    }
     for settings in [
-        format!("\"{h}\""),
-        format!(" \r\n\t\"{}\"\n ", h.to_ascii_uppercase()),
-        format!("\"\\t{h}\\n\\r\\f\""),
-        format!("\"\\u00{:x}{}\"", h.as_bytes()[0], &h[1..]),
-        format!("\"{every_char_escaped}\""),
-        format!("\"\u{a0}{h}\\u2003\\u000B\\u000b\""),
+        format!("{{\"sha256\":\"{h}\"}}"),
+        format!(" \r\n\t{{\"sha256\":\"{h}\"}}\n "),
+        format!("{{ \"sha256\" : \"{h}\" }}"),
+        format!("{{\n\t\"sha256\"\r\n:\r\n\"{h}\"\n}}"),
     ] {
         assert_eq!(
             digest_of(settings.as_bytes()).as_deref(),
@@ -641,32 +651,22 @@ fn a_digest_with_or_without_json_escapes_reads_the_same() {
     }
 }
 
-/// Anything but a whitespace or hex character, raw or escaped, is refused without echo, as is
-/// anything that is not exactly one well-formed JSON string.
+/// Anything that is not exactly the one-member object, or whose digest is not 64 lower-case hex
+/// characters, is refused without echo: the shape refusal for the document, the digest refusal for
+/// the value.
 #[test]
-fn a_settings_string_with_a_non_hex_character_or_escape_is_refused() {
+fn a_settings_document_that_is_not_exactly_the_sha256_object_is_refused() {
     let h = hash("secret");
     let (head, tail) = h.split_at(32);
-    for inner in [
-        "\\\"",
-        "\\\\",
-        "\\/",
-        "\\b",
-        "\\u0067",
-        "\\u00e9",
-        "\\uD800",
-        "\\uDFFF",
-        "\\uD83D\\uDE00",
-        "\\u00",
-        "\\u00g0",
-        "\\q",
-        "\\",
-        "\u{1}",
-        "\t",
-        "\"",
-        "\u{e9}",
+    for settings in [
+        format!("{{\"sha256\":\"{head}\\u0030{tail}\"}}"),
+        format!("{{\"sha256\":\"{head}\\\\{tail}\"}}"),
+        format!("{{\"sha256\":\"{head}\"}}"),
+        format!("{{\"sha256\":\"{head}\u{e9}{tail}\"}}"),
+        format!("{{\"sha256\":\"{head}\u{3000}{tail}\"}}"),
+        format!("{{\"sha256\":\"{head}\t{tail}\"}}"),
+        format!("{{\"sha256\":\"{}\"}}", h.to_ascii_uppercase()),
     ] {
-        let settings = format!("\"{head}{inner}{tail}\"");
         assert_eq!(
             digest_of(settings.as_bytes()),
             Err(NOT_A_DIGEST),
@@ -674,39 +674,64 @@ fn a_settings_string_with_a_non_hex_character_or_escape_is_refused() {
         );
     }
     for settings in [
-        format!("\"{h}"),
-        format!("{h}\""),
-        format!("\"{h}\" x"),
-        format!("\"{h}\"\"\""),
-        format!("\u{feff}\"{h}\""),
-        format!("\u{a0}\"{h}\""),
-        "\"".to_string(),
-        "\"\\u0000\"".to_string(),
+        String::new(),
+        "{".to_string(),
+        "{}".to_string(),
+        "null".to_string(),
         "1".to_string(),
+        format!("\"{h}\""),
+        format!("{{\"sha256\":\"{h}\""),
+        format!("{{\"sha256\":\"{h}}}"),
+        format!("{{\"sha256\" \"{h}\"}}"),
+        format!("{{sha256:\"{h}\"}}"),
+        format!("{{'sha256':'{h}'}}"),
+        format!("{{\"sha256\":\"{h}\",}}"),
+        format!("{{\"sha256\":\"{h}\"}} x"),
+        format!("{{\"sha256\":\"{h}\"}}{{}}"),
+        format!("\u{feff}{{\"sha256\":\"{h}\"}}"),
+        format!("\u{a0}{{\"sha256\":\"{h}\"}}"),
+        format!("{{\"sha256\":\"{h}\",\"x\":\"{h}\"}}"),
+        format!("{{\"x\":\"{h}\",\"sha256\":\"{h}\"}}"),
+        format!("{{\"sha\\u0032\\u0035\\u0036\":\"{h}\"}}"),
+        format!("{{\"sha256\":{h}}}"),
+        format!("{{\"sha256\":123}}"),
+        format!("{{\"sha256\":{{\"v\":\"{h}\"}}}}"),
     ] {
         assert_eq!(
             digest_of(settings.as_bytes()),
-            Err(NOT_A_DIGEST),
+            Err(SETTINGS_SHAPE),
             "{settings:?}"
         );
     }
-    let mut not_utf8 = format!("\"{h}\"").into_bytes();
-    not_utf8[1] = 0xff;
-    assert_eq!(digest_of(&not_utf8), Err(NOT_A_DIGEST));
+    let mut not_utf8 = settings_of(&h).into_bytes();
+    not_utf8[12] = 0xff;
+    assert_eq!(digest_of(&not_utf8), Err(SETTINGS_SHAPE));
 }
 
-/// The hand decoder agrees with a real JSON parser followed by the whitespace trim: every document
-/// it admits parses to a string whose trimmed text is the digest, and every document whose parsed,
-/// trimmed text is a digest is admitted.
+/// The hand reader agrees with a real JSON parser: every document it admits parses to an object
+/// with exactly one member `sha256` holding a 64 lower-case hex string that is not the empty
+/// token's, and every such document is admitted.
 #[test]
-fn the_settings_decoder_agrees_with_a_json_parser() {
+fn the_settings_reader_agrees_with_a_json_parser() {
     let h = hash("secret");
     let (head, tail) = h.split_at(32);
     let parsed = |settings: &[u8]| -> Option<String> {
-        let text: String = serde_json::from_slice(settings).ok()?;
-        let digest = text.trim();
-        (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| digest.to_ascii_lowercase())
+        let object: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(settings).ok()?;
+        let mut members = object.iter();
+        let (key, serde_json::Value::String(digest)) = members.next()? else {
+            return None;
+        };
+        if members.next().is_some() {
+            return None;
+        }
+        (key == "sha256"
+            && digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && digest != EMPTY_TOKEN_SHA256)
+            .then(|| digest.clone())
     };
     let mut documents = Vec::new();
     for inner in [
@@ -714,8 +739,6 @@ fn the_settings_decoder_agrees_with_a_json_parser() {
         " ",
         "\\t",
         "\\n",
-        "\\r",
-        "\\f",
         "\\b",
         "\\/",
         "\\\\",
@@ -732,10 +755,13 @@ fn the_settings_decoder_agrees_with_a_json_parser() {
         "\u{7f}",
         "\\x",
     ] {
-        documents.push(format!("\"{head}{inner}{tail}\""));
-        documents.push(format!("\"{inner}{h}{inner}\""));
-        documents.push(format!(" \"{inner}{h}\" "));
+        documents.push(format!("{{\"sha256\":\"{head}{inner}{tail}\"}}"));
+        documents.push(format!("{{\"sha256\":\"{inner}{h}{inner}\"}}"));
+        documents.push(format!(" {{\"sha256\" : \"{inner}{h}\" }} "));
+        documents.push(format!("{{\"{inner}sha256\":\"{h}\"}}"));
     }
+    documents.push(settings_of(EMPTY_TOKEN_SHA256));
+    documents.push(settings_of(&h));
     for settings in documents {
         let ours = digest_of(settings.as_bytes()).ok();
         assert_eq!(
@@ -785,7 +811,7 @@ mod reentrant_refresh_subscriber {
             let unlocked = self.0.configured_hash.try_write().is_ok();
             OBSERVED.with(|seen| seen.borrow_mut().push(unlocked));
             if unlocked {
-                let settings = format!("\"{}\"", hash("rotated-token"));
+                let settings = settings_of(&hash("rotated-token"));
                 assert_eq!(self.0.reload(settings.as_bytes(), &[]), Ok(0));
                 assert_eq!(self.0.digest().as_str(), hash("rotated-token"));
             }
@@ -836,7 +862,7 @@ mod reentrant_refresh_subscriber {
                 conns: busbar_plugin_loader::dispatch::ConnTable::NoNeeds,
             };
             let plugin = load_linked::<Auth>(&LinkedRow::of(fixture::door).unwrap(), bind).unwrap();
-            let settings = format!("\"{}\"", hash("initial-token"));
+            let settings = settings_of(&hash("initial-token"));
             let input = OpenIn {
                 head: in_head(),
                 host: std::ptr::null(),

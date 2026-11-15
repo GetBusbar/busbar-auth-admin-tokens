@@ -22,6 +22,9 @@ crate-type = ["rlib"]
 # rev in the repo's `.busbar-ref`.
 busbar-contract = { workspace = true }
 tracing = { workspace = true }
+# The settings migration reads and writes the operator's settings section as JSON (`Migrate` takes and
+# returns `serde_json::Value`); the runtime settings reader is hand-written and takes no JSON crate.
+serde_json = { workspace = true }
 # Wipes the presented token's digest after the compare.
 zeroize = { workspace = true }
 
@@ -31,5 +34,3 @@ jsonschema = { workspace = true }
 
 busbar-plugin-loader = { workspace = true, features = ["test-support"] }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
-# The settings tests check the hand decoder against a real JSON parser.
-serde_json = { workspace = true }

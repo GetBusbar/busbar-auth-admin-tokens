@@ -75,9 +75,9 @@ fn dropped(d: &Dispatcher) -> Plugin<Auth> {
     load_dropped::<Auth>(&path, &stated, bind(d)).expect("the dropped door loads")
 }
 
-/// The settings document for `token`: its SHA-256 digest as a JSON string.
+/// The settings document for `token`: the object holding its SHA-256 digest.
 fn settings_of(token: &str) -> String {
-    format!("\"{}\"", sha256_hex(token.as_bytes()))
+    format!("{{\"sha256\":\"{}\"}}", sha256_hex(token.as_bytes()))
 }
 
 // Each check is tied to this actual auth product, with exact zero/resume arms.

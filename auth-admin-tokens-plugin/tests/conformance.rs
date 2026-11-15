@@ -211,7 +211,7 @@ async fn transcript(registry: PluginRegistry, digest: &str) -> serde_json::Value
         .open(
             "admin-tokens",
             "admin-tokens",
-            &serde_json::json!(digest).into(),
+            &serde_json::json!({"sha256": digest}).into(),
         )
         .expect("the plugin opens over a digest");
     let mut now = Vec::new();

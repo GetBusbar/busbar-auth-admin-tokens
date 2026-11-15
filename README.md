@@ -17,41 +17,41 @@ First-party signed kind:auth plugin cdylib: the built-in admin-tokens admin-auth
 
 Configured under the `admin-tokens` module name (an `admin_auth:` chain entry).
 
-**Settings** are a JSON string holding the lower-case SHA-256 hex digest of the admin token (64 hex
-characters; surrounding whitespace is ignored and upper-case is lower-cased). Configure only the
-digest, never the raw token. A raw token that is itself 64 hex characters cannot be distinguished
-from a digest and is interpreted as one; hash it before configuration too. The digest of an empty
-token is refused. A refusal never echoes the value.
+**Settings** are an object with one member, `sha256`: the lower-case SHA-256 hex digest of the admin
+token (exactly 64 lower-case hex characters). Anything else is refused with a diagnostic that never
+echoes the value: a document that is not that one-member object, a `sha256` that is not 64
+lower-case hex characters, and the digest of an empty token. Configure only the digest, never the
+raw token. A raw token that is itself 64 hex characters cannot be distinguished from a digest and is
+interpreted as one; hash it before configuration too.
 
 ```json
-"<SHA-256 hex digest of your generated admin token>"
+{ "sha256": "<SHA-256 hex digest of your generated admin token>" }
 ```
 
-That placeholder is deliberately invalid. Generate a random token and its settings JSON locally,
-for example with Python 3:
+That placeholder is deliberately invalid. Generate a random token and its digest locally, for
+example with:
 
 ```sh
-python3 - <<'PY'
-import hashlib
-import json
-import secrets
-
-token = secrets.token_urlsafe(32)
-print("Admin token:", token)
-print("Settings JSON:", json.dumps(hashlib.sha256(token.encode("utf-8")).hexdigest()))
-PY
+token=$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')
+echo "Admin token: $token"
+echo "sha256: $(printf %s "$token" | openssl dgst -sha256 -r | cut -d' ' -f1)"
 ```
 
-Store the generated admin token as an operator secret. Put only the generated settings JSON in the
-configuration.
+Store the generated admin token as an operator secret. Put only the digest in the configuration.
 
-**Rotation.** To rotate the admin token, configure the new digest: it takes effect when busbar opens
+**Migration.** The plugin migrates its own earlier settings shapes (`busbar --migrate-config`): the
+bare digest string this plugin took before the object becomes `{ "sha256": "<digest>" }`, and a
+1.5 `token` given as a literal string is replaced by its SHA-256 digest. A 1.5 `token` given as a
+secret reference (`{ env: .. }`, `{ file: .. }`) cannot be resolved while migrating and is left for
+review. Settings already in the object shape are left alone, so a rerun changes nothing.
+
+**Rotation.** To rotate the admin token, configure the new digest object: it takes effect when busbar opens
 the `admin-tokens` module with the new settings (at start-up, or on a configuration reload, which
 rebuilds the admin chain). At busbar 1.6.0 the host's `refresh` of this
 module (the admin credential-cache flush) re-sends the settings the instance was opened with, so it
 does not rotate the digest. A `refresh` that does carry a rotated digest (the plugin ABI allows
 one) replaces the digest held, with no re-open: the new token is accepted and the old one refused.
-A `refresh` whose settings are not a digest is refused (never echoing the value) and logged, and
+A `refresh` whose settings are not the digest object is refused (never echoing the value) and logged, and
 the held digest stands.
 
 **Carriers.** The token is read off either of two lines: `Authorization: Bearer <token>` (scheme

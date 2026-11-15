@@ -72,7 +72,7 @@ fn opened() -> Arc<dyn AuthCalls> {
         .open(
             "admin-tokens",
             "admin-tokens",
-            &serde_json::json!(digest).into(),
+            &serde_json::json!({"sha256": digest}).into(),
         )
         .expect("the plugin opens over a digest")
 }

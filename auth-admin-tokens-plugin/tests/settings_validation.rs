@@ -3,10 +3,10 @@
 
 //! The settings-only VALIDATE crossing used by --validate, before OPEN, through both real doors.
 
-const EMPTY_TOKEN: &str = "settings: is the SHA-256 digest of an empty token, which is \
-                               refused (the value is not echoed)";
-const NOT_A_DIGEST: &str = "settings: must be the admin token's SHA-256 digest as 64 hex \
-                                characters (the value is not echoed)";
+const EMPTY_TOKEN: &str =
+    "settings: sha256 is the digest of an empty token, which is refused (the value is not echoed)";
+const SHAPE: &str = "settings: must be an object {\"sha256\": \"<64 lowercase hex characters>\"}, the SHA-256 digest of the admin token and nothing else (the value is not echoed)";
+const NOT_A_DIGEST: &str = "settings: sha256 must be the admin token's SHA-256 digest as 64 lowercase hex characters (the value is not echoed)";
 use busbar_contract::abi::mechanism::call::Outcome;
 use busbar_contract::abi::mechanism::{
     call::{Blob, InHead, OutHead, BLOB_JSON},
@@ -22,18 +22,28 @@ use std::sync::Arc;
 #[test]
 fn validate_refuses_every_invalid_digest_before_open_and_keeps_the_error_safe() {
     let misplaced_token = "admin-validation-raw-token-canary";
-    let misplaced_settings = format!("\"{misplaced_token}\"");
+    let misplaced_string = format!("\"{misplaced_token}\"");
+    let misplaced_object = format!("{{\"sha256\":\"{misplaced_token}\"}}");
     let cases: &[(&[u8], &str)] = &[
-        (b"{}", NOT_A_DIGEST),
-        (b"null", NOT_A_DIGEST),
-        (b"not-json", NOT_A_DIGEST),
-        (misplaced_settings.as_bytes(), NOT_A_DIGEST),
+        (b"{}", SHAPE),
+        (b"null", SHAPE),
+        (b"not-json", SHAPE),
+        (misplaced_string.as_bytes(), SHAPE),
         (
-            br#""ga7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#,
+            br#""ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad""#,
+            SHAPE,
+        ),
+        (misplaced_object.as_bytes(), NOT_A_DIGEST),
+        (
+            br#"{"sha256":"ga7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}"#,
             NOT_A_DIGEST,
         ),
         (
-            br#""e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855""#,
+            br#"{"sha256":"BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"}"#,
+            NOT_A_DIGEST,
+        ),
+        (
+            br#"{"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#,
             EMPTY_TOKEN,
         ),
     ];
@@ -81,12 +91,12 @@ fn validate_refuses_every_invalid_digest_before_open_and_keeps_the_error_safe() 
             assert_eq!(open(&plugin, settings).outcome, Outcome::Failed);
         }
 
-        let valid = br#"" \tBA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD\n""#;
+        let valid = b" {\"sha256\" : \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}\n";
         assert_eq!(validate(&plugin, valid).outcome, Outcome::Ready);
         assert_eq!(validate(&plugin, valid).outcome, Outcome::Ready);
         assert_eq!(open(&plugin, valid).outcome, Outcome::Ready);
         assert_eq!(close(&plugin).outcome, Outcome::Ready);
-        assert_eq!(plugin.test_invocations().0, 16);
+        assert_eq!(plugin.test_invocations().0, 22);
         assert_eq!(plugin.test_invocations().1, 0);
     }
 }

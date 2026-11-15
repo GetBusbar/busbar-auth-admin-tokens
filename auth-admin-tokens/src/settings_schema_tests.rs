@@ -34,18 +34,24 @@ fn check(cases: &[(Value, bool)]) {
 fn settings_schema_matches_digest_lifecycle() {
     let digest = "a".repeat(64);
     check(&[
-        (json!(digest), true),
-        (json!("A".repeat(64)), true),
-        (json!(format!("\u{2003}\t{digest}\r\n")), true),
-        (json!(""), false),
-        (json!("a".repeat(63)), false),
-        (json!("g".repeat(64)), false),
-        (json!(EMPTY_TOKEN_SHA256), false),
-        (
-            json!(format!(" {} ", EMPTY_TOKEN_SHA256.to_uppercase())),
-            false,
-        ),
+        (json!({"sha256": digest}), true),
+        (json!({"sha256": "0123456789abcdef".repeat(4)}), true),
+        (json!({"sha256": "A".repeat(64)}), false),
+        (json!({"sha256": format!(" {digest}")}), false),
+        (json!({"sha256": format!("{digest}\n")}), false),
+        (json!({"sha256": ""}), false),
+        (json!({"sha256": "a".repeat(63)}), false),
+        (json!({"sha256": "a".repeat(65)}), false),
+        (json!({"sha256": "g".repeat(64)}), false),
+        (json!({"sha256": EMPTY_TOKEN_SHA256}), false),
+        (json!({"sha256": digest, "extra": 1}), false),
         (json!({"digest": digest}), false),
+        (json!({}), false),
+        (json!({"sha256": 1}), false),
+        (json!({"sha256": null}), false),
+        (json!(digest), false),
+        (json!(""), false),
+        (json!([digest]), false),
         (Value::Null, false),
     ]);
 }

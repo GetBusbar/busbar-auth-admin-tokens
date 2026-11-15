@@ -12,7 +12,7 @@
 //!
 //! ## One door
 //!
-//! [`door::door`] is the plugin's door, built by the SDK's `auth_verify_door!` over
+//! [`door::door`] is the plugin's door, built by `plugin_door!` (the SDK's `auth_verify_door!` shape plus a `migrate` slot) over
 //! [`AdminTokens`]: a `kind: auth` plugin that states `CAP_INBOUND` only, reads its two credential
 //! lines (`authorization` for the Bearer, and `x-admin-token`), names both for the transport to strip
 //! whatever its verdict, and judges on the spot. A build that LINKS this crate registers that door as
@@ -160,85 +160,82 @@ fn carrier_matches(
     u8::from(presented) & every
 }
 
-/// The refusal of settings that are not a digest. It never echoes what it was given.
-pub(crate) const NOT_A_DIGEST: &str =
-    "settings: must be the admin token's SHA-256 digest as 64 hex \
-                                characters (the value is not echoed)";
+/// The refusal of a settings document that is not the one-member object this plugin takes. It never
+/// echoes what it was given.
+pub(crate) const SETTINGS_SHAPE: &str = "settings: must be an object {\"sha256\": \"<64 lowercase \
+                                hex characters>\"}, the SHA-256 digest of the admin token and \
+                                nothing else (the value is not echoed)";
+
+/// The refusal of a `sha256` that is not 64 lower-case hex characters. It never echoes what it was
+/// given.
+pub(crate) const NOT_A_DIGEST: &str = "settings: sha256 must be the admin token's SHA-256 digest \
+                                as 64 lowercase hex characters (the value is not echoed)";
 
 /// The refusal of the digest of an empty token: a blank admin token is refused. It never echoes
 /// what it was given.
-pub(crate) const EMPTY_TOKEN: &str = "settings: is the SHA-256 digest of an empty token, which is \
+pub(crate) const EMPTY_TOKEN: &str = "settings: sha256 is the digest of an empty token, which is \
                                refused (the value is not echoed)";
 
 /// SHA-256 of the empty string: the digest of a blank admin token.
 const EMPTY_TOKEN_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// The configured digest out of the settings document: a JSON string holding the admin token's
-/// SHA-256 digest as 64 hex characters (surrounding whitespace ignored), lower-cased. Fail-closed:
-/// anything else is refused. Always hash the token before configuring it: a raw token that is
-/// itself 64 hex characters is indistinguishable from a digest and would be interpreted as one.
-///
-/// The string is decoded by `settings_text` into one wiping buffer, so no unwiped copy of the
-/// digest is made, whether or not the document escapes any of it.
-///
-/// # Errors
-/// [`NOT_A_DIGEST`]; [`EMPTY_TOKEN`] for the digest of an empty token.
-pub(crate) fn digest_of(settings: &[u8]) -> Result<SecureString, &'static str> {
-    let text = settings_text(settings).ok_or(NOT_A_DIGEST)?;
-    let digest = text.trim();
-    if digest.len() != DIGEST_HEX_LEN || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(NOT_A_DIGEST);
-    }
-    let digest = SecureString::from(digest.to_ascii_lowercase());
-    if digest.as_str() == EMPTY_TOKEN_SHA256 {
-        return Err(EMPTY_TOKEN);
-    }
-    Ok(digest)
+/// Whether `text` is a SHA-256 digest as this plugin takes it: 64 lower-case hex characters.
+pub(crate) fn is_digest(text: &str) -> bool {
+    text.len() == DIGEST_HEX_LEN
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// The text of the settings document, which must be exactly one JSON string (RFC 8259) with only
-/// JSON whitespace around it, decoded into a wiping buffer. The buffer is reserved at the inner
-/// string body's length up front, and a decoded character is never longer than its encoding, so
-/// it is never reallocated and no unwiped copy is left behind.
+/// The configured digest out of the settings document: exactly the object `{"sha256": "<64
+/// lower-case hex characters>"}`, with JSON whitespace allowed around the object, its key, the
+/// colon and its value. Fail-closed: anything else is refused. Always hash the token before
+/// configuring it: a raw token that is itself 64 hex characters is indistinguishable from a digest
+/// and would be interpreted as one.
 ///
-/// Only what a digest document can hold is decoded: Unicode whitespace
-/// (`char::is_whitespace`) and hex digits, raw or escaped (`\t`, `\n`, `\r`, `\f`, `\uXXXX`).
-/// Any other character, escape or code point (`\"`, `\\`, `\/`, `\b`, a surrogate, a raw control
-/// character) is refused (`None`): it could never be part of a digest, so the refusal is the one
-/// [`digest_of`] would reach anyway.
-fn settings_text(settings: &[u8]) -> Option<SecureString> {
-    let document = std::str::from_utf8(settings).ok()?;
-    let body = document
-        .trim_matches([' ', '\t', '\n', '\r'])
-        .strip_prefix('"')?
-        .strip_suffix('"')?;
-    let mut text = SecureString::with_capacity(body.len());
-    let mut chars = body.chars();
-    while let Some(c) = chars.next() {
-        let c = match c {
-            '\\' => match chars.next()? {
-                't' => '\t',
-                'n' => '\n',
-                'r' => '\r',
-                'f' => '\u{c}',
-                'u' => {
-                    let mut code = 0u32;
-                    for _ in 0..4 {
-                        code = code * 16 + chars.next()?.to_digit(16)?;
-                    }
-                    char::from_u32(code)?
-                }
-                _ => return None,
-            },
-            c if c < ' ' => return None,
-            c => c,
-        };
-        if !(c.is_whitespace() || c.is_ascii_hexdigit()) {
-            return None;
-        }
-        text.push(c);
+/// The document is read in place and the digest copied once, into one wiping buffer.
+///
+/// # Errors
+/// [`SETTINGS_SHAPE`] for any other document; [`NOT_A_DIGEST`] for a `sha256` that is not 64
+/// lower-case hex characters; [`EMPTY_TOKEN`] for the digest of an empty token.
+pub(crate) fn digest_of(settings: &[u8]) -> Result<SecureString, &'static str> {
+    let digest = digest_text(settings).ok_or(SETTINGS_SHAPE)?;
+    if !is_digest(digest) {
+        return Err(NOT_A_DIGEST);
     }
-    Some(text)
+    if digest == EMPTY_TOKEN_SHA256 {
+        return Err(EMPTY_TOKEN);
+    }
+    Ok(SecureString::from(digest))
+}
+
+/// JSON whitespace: the four characters RFC 8259 allows between tokens.
+const fn json_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// The text of the one member's value, borrowed out of `settings`, when the document is exactly
+/// `{"sha256": "<value>"}` (JSON whitespace between tokens) and nothing else. The value is the text
+/// up to the next quote: a value holding a backslash or a control character is no digest, so the
+/// caller's digest check refuses it, and an escaped quote ends the value early and leaves the rest
+/// of the document unmatched.
+fn digest_text(settings: &[u8]) -> Option<&str> {
+    let rest = std::str::from_utf8(settings)
+        .ok()?
+        .trim_start_matches(json_space)
+        .strip_prefix('{')?
+        .trim_start_matches(json_space)
+        .strip_prefix("\"sha256\"")?
+        .trim_start_matches(json_space)
+        .strip_prefix(':')?
+        .trim_start_matches(json_space)
+        .strip_prefix('"')?;
+    let (value, rest) = rest.split_once('"')?;
+    rest.trim_start_matches(json_space)
+        .strip_prefix('}')?
+        .trim_start_matches(json_space)
+        .is_empty()
+        .then_some(value)
 }
 
 /// The Bearer off one `authorization` line. A value that is not header text, or a Bearer with no
@@ -507,8 +504,43 @@ pub(crate) const STATEMENT: Statement = with_tail(
     )
 )]
 mod door {
-    busbar_contract::auth_verify_door!(super::AdminTokens, super::STATEMENT);
+    // `auth_verify_door!`'s own expansion with this plugin's `migrate:` slot added (the SDK's verify-only
+    // macro takes none): earlier settings shapes become the `{sha256}` object through the door. The
+    // shape check `auth_verify_door!` runs over the Statement is unsafe to call, so it is not repeated
+    // here; the Statement test pins the same fact (`CAP_INBOUND` only).
+
+    busbar_contract::plugin_door! {
+        ops: busbar_contract::abi::auth::Ops,
+        statement: super::STATEMENT,
+        lifecycle: life(busbar_contract::abi::sdk::auth_door::Verifier<super::AdminTokens>),
+        migrate: busbar_contract::abi::sdk::migrate::Migrator<super::migrate::AdminTokensMigration>,
+        kind_ops: {
+            verify: busbar_contract::abi::sdk::Safe<
+                busbar_contract::abi::sdk::auth_door::Verify<super::AdminTokens>>,
+            begin_login: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::BeginLoginIn,
+                busbar_contract::abi::auth::BeginLoginOut>>,
+            complete_login: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::CompleteLoginIn,
+                busbar_contract::abi::auth::IdentifyOut>>,
+            open_outbound: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::OpenOutboundIn,
+                busbar_contract::abi::auth::OpenOutboundOut>>,
+            outbound_ready: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::OutboundReadyIn,
+                busbar_contract::abi::auth::OutboundReadyOut>>,
+            fields: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::FieldsIn,
+                busbar_contract::abi::auth::FieldsOut>>,
+            // No `CAP_PROVISION`: the provisioning mount answers REFUSED.
+            serve: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
+                super::AdminTokens, busbar_contract::abi::auth::ServeIn,
+                busbar_contract::abi::auth::ServeOut>>,
+        },
+    }
 }
+
+mod migrate;
 
 #[cfg(test)]
 #[path = "tests/lib_tests.rs"]
@@ -516,6 +548,10 @@ mod tests;
 
 #[cfg(test)]
 mod settings_schema_tests;
+
+#[cfg(test)]
+#[path = "tests/migrate_tests.rs"]
+mod migrate_tests;
 
 /// The plugin ABI entry and generated registration constant.
 pub use door::{door, MACRO_DOOR};
