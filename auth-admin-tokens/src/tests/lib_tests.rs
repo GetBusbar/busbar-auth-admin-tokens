@@ -777,14 +777,9 @@ mod reentrant_refresh_subscriber {
     use std::cell::RefCell;
     use std::sync::Arc;
 
-    use busbar_contract::abi::auth::{self, IdentifyOut, NamedValue, VerifyIn};
-    use busbar_contract::abi::mechanism::call::{AbiStr, Blob, Outcome, BLOB_OCTETS};
-    use busbar_contract::abi::mechanism::call::{InHead, OutHead};
-    use busbar_contract::abi::mechanism::lifecycle::{slot as life, OpenIn, OpenOut};
-    use busbar_plugin_loader::dispatch::kinds::auth::Auth;
-    use busbar_plugin_loader::dispatch::{
-        in_head, load_linked, out_head, Bind, DispatchConfig, Dispatcher, Frame, LinkedRow,
-    };
+    use busbar_contract::abi::auth::{self, AuthPoint};
+    use busbar_contract::auth_calls::{AuthCalls, Verified, VerifyRequest};
+    use busbar_plugin_test::{Auth, Host, Image};
 
     thread_local! {
         static OBSERVED: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
@@ -850,165 +845,39 @@ mod reentrant_refresh_subscriber {
             (&b"Bearer wrong-token"[..], None, auth::VERDICT_REJECT),
         ] {
             OBSERVED.with(|seen| seen.borrow_mut().clear());
-            let dispatcher = Dispatcher::new(
-                DispatchConfig::default(),
-                busbar_contract::services::test_caller_binding(),
-            );
-            let bind = Bind {
-                instance: "admin-reentrant-refresh".into(),
-                max_inflight_cap: 64,
-                sink: Arc::new(busbar_plugin_loader::dispatch::NoSink),
-                dispatcher: dispatcher.adopter(),
-                conns: busbar_plugin_loader::dispatch::ConnTable::NoNeeds,
-            };
-            let plugin = load_linked::<Auth>(&LinkedRow::of(fixture::door).unwrap(), bind).unwrap();
+            let host = Host::new(busbar_contract::services::test_caller_binding());
+            assert!(host
+                .dispatcher()
+                .lend_seal(busbar_contract::plugin::TestKernelSeal));
             let settings = settings_of(&hash("initial-token"));
-            let input = OpenIn {
-                head: in_head(),
-                host: std::ptr::null(),
-                settings: Blob {
-                    ptr: settings.as_ptr(),
-                    len: settings.len(),
-                    fmt: busbar_contract::abi::mechanism::call::BLOB_JSON,
-                    flags: 0,
-                },
-                secrets: std::ptr::null(),
-                secrets_len: 0,
-                generation: 1,
-                err_buf: std::ptr::null_mut(),
-                err_cap: 0,
-            };
-            let output = OpenOut {
-                head: out_head(),
-                instance: std::ptr::null_mut(),
-                err_len: 0,
-            };
-            assert_eq!(
-                plugin
-                    .call(life::OPEN, &mut Frame::new(input, output))
-                    .outcome,
-                Outcome::Ready
-            );
-            let mut lines = vec![NamedValue {
-                name: AbiStr {
-                    ptr: b"authorization".as_ptr(),
-                    len: b"authorization".len(),
-                },
-                value: Blob {
-                    ptr: value.as_ptr(),
-                    len: value.len(),
-                    fmt: BLOB_OCTETS,
-                    flags: 0,
-                },
-            }];
+            let door = host
+                .auth(
+                    Image::<Auth>::linked(fixture::door),
+                    "admin-reentrant-refresh",
+                    settings.as_bytes(),
+                )
+                .expect("the fixture door opens over a digest");
+            let mut request = VerifyRequest::default();
+            request.point = AuthPoint::Head;
+            request
+                .lines
+                .push(("authorization".to_string(), value.to_vec().into()));
             if let Some(value) = header {
-                lines.push(NamedValue {
-                    name: AbiStr {
-                        ptr: b"x-admin-token".as_ptr(),
-                        len: b"x-admin-token".len(),
-                    },
-                    value: Blob {
-                        ptr: value.as_ptr(),
-                        len: value.len(),
-                        fmt: BLOB_OCTETS,
-                        flags: 0,
-                    },
-                });
+                request
+                    .lines
+                    .push(("x-admin-token".to_string(), value.to_vec().into()));
             }
-            let mut bytes = [0u8; 256];
-            let mut strips = [auth::StripName {
-                name: busbar_contract::abi::mechanism::call::Span::ZERO,
-                place: 0,
-                _reserved: 0,
-            }; 2];
-            let absent = Blob {
-                ptr: std::ptr::null(),
-                len: 0,
-                fmt: 0,
-                flags: 0,
+            let answered = door
+                .verify_now(&request)
+                .expect("the fixture door answers on the spot");
+            // The instance is closed (CLOSE through the host) before the observations are read.
+            drop(door);
+            let verdict = match answered.verified {
+                Verified::Identity(_) => auth::VERDICT_IDENTITY,
+                Verified::Reject => auth::VERDICT_REJECT,
+                _ => 0,
             };
-            let empty = AbiStr {
-                ptr: std::ptr::null(),
-                len: 0,
-            };
-            let zero = busbar_contract::abi::mechanism::call::Span::ZERO;
-            let mut frame = Frame::new(
-                VerifyIn {
-                    head: in_head(),
-                    credential: absent,
-                    lines: std::ptr::null(),
-                    lines_len: 0,
-                    request: auth::RequestFacts {
-                        method: empty,
-                        authority: empty,
-                        canonical_path: empty,
-                        query: empty,
-                        timestamp: 0,
-                    },
-                    out_buf: auth::IdentityBuf {
-                        buf: std::ptr::null_mut(),
-                        buf_cap: 0,
-                        groups: std::ptr::null_mut(),
-                        groups_cap: 0,
-                        _reserved: 0,
-                    },
-                    point: 0,
-                    _reserved: 0,
-                    conn: 0,
-                    unit: 0,
-                    peer: absent,
-                    body: absent,
-                    strip: std::ptr::null_mut(),
-                    strip_cap: 0,
-                    _reserved2: 0,
-                },
-                IdentifyOut {
-                    head: out_head(),
-                    verdict: 0,
-                    needed_groups: 0,
-                    needed_bytes: 0,
-                    identity: auth::IdentityOut {
-                        subject: zero,
-                        key_id: zero,
-                        key_name: zero,
-                        user: zero,
-                        provider: zero,
-                        name: zero,
-                        claims: zero,
-                        claims_fmt: 0,
-                        flags: 0,
-                        ttl_secs: 0,
-                        groups_len: 0,
-                        _reserved: 0,
-                        replay_key: zero,
-                        replay_ttl_secs: 0,
-                        credential: zero,
-                    },
-                    decision: 0,
-                    strip_len: 0,
-                    needed_strip: 0,
-                    _reserved: 0,
-                },
-            );
-            frame.input.lines = lines.as_ptr();
-            frame.input.lines_len = lines.len();
-            frame.input.point = auth::POINT_HEAD;
-            frame.input.out_buf.buf = bytes.as_mut_ptr();
-            frame.input.out_buf.buf_cap = bytes.len();
-            frame.input.strip = strips.as_mut_ptr();
-            frame.input.strip_cap = strips.len() as u32;
-            let called = plugin.call(auth::slot::VERIFY, &mut frame);
-            assert_eq!(
-                plugin
-                    .call(
-                        life::CLOSE,
-                        &mut Frame::<InHead, OutHead>::new(in_head(), out_head())
-                    )
-                    .outcome,
-                Outcome::Ready
-            );
-            assert_eq!(called.outcome, Outcome::Ready, "{called:?}");
-            assert_eq!(frame.out.verdict, expected);
+            assert_eq!(verdict, expected, "{:?}", answered.verified);
             assert_eq!(
                 OBSERVED.with(|seen| seen.borrow().clone()),
                 [true],
