@@ -33,4 +33,6 @@ busbar-contract = { workspace = true, features = ["test-seal"] }
 jsonschema = { workspace = true }
 
 busbar-plugin-loader = { workspace = true, features = ["test-support"] }
+# The safe test host (SDK-SAFE-TEST-HOST): the ported fixture-door test loads and drives it through the facade.
+busbar-plugin-test = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["fmt"] }
