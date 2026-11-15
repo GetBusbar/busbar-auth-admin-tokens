@@ -31,3 +31,8 @@ busbar-plugin-loader = { workspace = true, features = ["test-support"] }
 busbar-contract = { workspace = true, features = ["test-seal"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+# The built cdylib, for another plugin's end-to-end tests that need an admin-auth provider in the
+# plugins directory (R-SIBLINGS-P1, Phase 1: CI builds this repo at the pin in their testing/products).
+[package.metadata.busbar.test-artifacts]
+cdylib = ["BUSBAR_TEST_ADMIN_TOKENS_CDYLIB"]
