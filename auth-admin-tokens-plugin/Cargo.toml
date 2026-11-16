@@ -26,6 +26,8 @@ busbar-contract = { workspace = true }
 # linked door through the same registry — dev-only, never in the shipped artifact. Same pinned rev as
 # the logic crate's busbar-contract, so one busbar source resolves.
 busbar-plugin-loader = { workspace = true, features = ["test-support"] }
+# The safe test host (SDK-SAFE-TEST-HOST): R131 (tests/abi_scan.rs) and the facade ported tests drive doors through.
+busbar-plugin-test = { workspace = true }
 # `test-seal`: the contract's dev-only TestKernelSeal, lent to the tests' dispatcher as the
 # composition root lends the kernel's, so a verify reveals the credential lines it lends the door.
 busbar-contract = { workspace = true, features = ["test-seal"] }

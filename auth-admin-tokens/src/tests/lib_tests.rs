@@ -772,6 +772,10 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     }
 }
 
+// TST-4: this test is the ORIGINAL raw-ABI form, kept unchanged. The busbar-plugin-test host cannot
+// yet observe the CLOSE outcome (dropping the door closes it; the outcome is not returned), and the
+// original asserts CLOSE == Ready. Missing SDK row: "close-outcome observation" (tracked by the STH
+// missing-rows work). Port this test once that row lands.
 mod reentrant_refresh_subscriber {
     use super::*;
     use std::cell::RefCell;
