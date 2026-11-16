@@ -236,7 +236,7 @@ async fn transcript(registry: PluginRegistry, digest: &str) -> serde_json::Value
         "first_party": p.first_party(),
         "name": opened.name(),
         "facts": opened.facts(),
-        "operator": rows.operator(),
+        "operator": rows.operator_claims().claims.first().map(|c| (&c.provider, &c.principal)),
         "now": now,
         "submitted": submitted,
         "refused": refused,
