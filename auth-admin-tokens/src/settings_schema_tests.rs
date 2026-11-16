@@ -1,39 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The signed schema and the real lifecycle validator agree on representative settings.
+//! The describe-time schema and the settings reader agree on representative settings: every canonical
+//! object the schema accepts the reader takes, and every one it refuses the reader refuses; the
+//! earlier shapes the schema admits are the ones `migrate` classifies.
 
 use super::*;
 use serde_json::{json, Value};
 
-fn check(cases: &[(Value, bool)]) {
-    let schema: Value = serde_json::from_slice(SETTINGS_SCHEMA).expect("schema JSON");
-    let validator = jsonschema::validator_for(&schema).expect("valid settings schema");
-    assert_eq!(STATEMENT.settings_schema.ptr, SETTINGS_SCHEMA.as_ptr());
-    assert_eq!(STATEMENT.settings_schema.len, SETTINGS_SCHEMA.len());
-    assert_eq!(
-        STATEMENT.settings_schema.fmt,
-        busbar_contract::abi::mechanism::call::BLOB_JSON
-    );
-    for (settings, accepted) in cases {
-        let bytes = serde_json::to_vec(settings).expect("settings JSON");
-        assert_eq!(
-            validator.is_valid(settings),
-            *accepted,
-            "schema: {settings}"
-        );
-        assert_eq!(
-            <AdminTokens as VerifyPlugin>::validate(&bytes).is_ok(),
-            *accepted,
-            "lifecycle: {settings}"
-        );
-    }
+fn validator() -> jsonschema::Validator {
+    let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).expect("schema JSON");
+    jsonschema::validator_for(&schema).expect("valid settings schema")
 }
 
 #[test]
-fn settings_schema_matches_digest_lifecycle() {
+fn the_schema_and_the_reader_agree_on_the_canonical_object() {
+    let validator = validator();
     let digest = "a".repeat(64);
-    check(&[
+    for (settings, accepted) in [
         (json!({"sha256": digest}), true),
         (json!({"sha256": "0123456789abcdef".repeat(4)}), true),
         (json!({"sha256": "A".repeat(64)}), false),
@@ -45,13 +29,45 @@ fn settings_schema_matches_digest_lifecycle() {
         (json!({"sha256": "g".repeat(64)}), false),
         (json!({"sha256": EMPTY_TOKEN_SHA256}), false),
         (json!({"sha256": digest, "extra": 1}), false),
-        (json!({"digest": digest}), false),
-        (json!({}), false),
         (json!({"sha256": 1}), false),
         (json!({"sha256": null}), false),
-        (json!(digest), false),
+    ] {
+        assert_eq!(
+            validator.is_valid(&settings),
+            accepted,
+            "schema: {settings}"
+        );
+        let bytes = serde_json::to_vec(&settings).expect("settings JSON");
+        let read = matches!(canonical_digest(&bytes), Ok(Some(_)));
+        assert_eq!(read, accepted, "reader: {settings}");
+    }
+}
+
+#[test]
+fn the_schema_admits_the_earlier_shapes_migrate_reads() {
+    let validator = validator();
+    let digest = "a".repeat(64);
+    for (settings, accepted) in [
+        (json!(digest), true),
+        (json!(format!(" {}\n", digest.to_ascii_uppercase())), true),
+        (json!({"token": "operator-token"}), true),
+        (json!({"token": ""}), false),
+        (json!({"token": {"env": "X"}}), false),
+        (json!({"token": "a", "sha256": digest}), false),
         (json!(""), false),
+        (json!("not-a-digest"), false),
+        (json!({}), false),
         (json!([digest]), false),
         (Value::Null, false),
-    ]);
+    ] {
+        assert_eq!(
+            validator.is_valid(&settings),
+            accepted,
+            "schema: {settings}"
+        );
+        let bytes = serde_json::to_vec(&settings).expect("settings JSON");
+        if accepted {
+            assert!(migrate::classify(&bytes).is_ok(), "classify: {settings}");
+        }
+    }
 }

@@ -1,118 +1,72 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's own settings migration: earlier settings shapes become the `{sha256}` object
-//! on the way in, through the real door, with no live instance (ARC-5: the owner migrates; core
-//! never knows the shape).
+//! The plugin's own settings migration, the pure part: which earlier shape a document is, and what it
+//! refuses (ARC-5: the owner migrates; core never knows the shape). Hashing a literal token and handing
+//! the canonical object back through `Open::settled` run on a real host in the suite
+//! (`auth-admin-tokens-plugin/tests/suite.rs`).
 
-use busbar_contract::abi::sdk::migrate::{MigrateNeed, Migrated, MigrationAnswer};
-use serde_json::{json, Value};
+use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
+use crate::{digest_bytes, SETTINGS_SHAPE};
+use busbar_plugin_abi::fail::refused;
 
+const DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 const SECRET: &str = "migration-literal-token-canary";
 
-fn digest(token: &str) -> String {
-    busbar_contract::sha256_hex(token.as_bytes())
+#[test]
+fn the_bare_digest_string_is_an_older_shape_and_is_normalized() {
+    let want = Older::Digest(digest_bytes(DIGEST));
+    for text in [
+        format!("\"{DIGEST}\""),
+        format!("\"{}\"", DIGEST.to_ascii_uppercase()),
+        format!("\" \\t{}\\n\"", DIGEST.to_ascii_uppercase()),
+    ] {
+        assert_eq!(classify(text.as_bytes()).unwrap(), want, "{text}");
+    }
 }
 
-fn migrate(settings: &Value, from: &str) -> MigrationAnswer {
-    busbar_plugin_loader::dispatch::migrate::migrate_door(
-        busbar_plugin_loader::dispatch::load::raw(crate::door::door),
-        settings,
-        from,
-    )
-    .expect("the linked door migrates with no live instance")
-    .expect("admin-tokens declares a migrator")
-}
-
-/// Compare the guarded answer with the expected settings without opening it.
-fn assert_settings(answer: &MigrationAnswer, settings: Value) {
+#[test]
+fn a_literal_1_5_token_is_classified_and_never_shown() {
+    let doc = format!("{{\"token\":\"{SECRET}\"}}");
     assert_eq!(
-        answer,
-        &MigrationAnswer::from(Migrated::new(
-            settings,
-            answer.report.clone(),
-            answer.needs.clone()
-        ))
+        classify(doc.as_bytes()).unwrap(),
+        Older::Literal(SECRET.to_owned())
     );
+    // A refusal never echoes the token.
+    let refusal = classify(b"{\"token\":\"\"}").unwrap_err();
+    assert!(!refusal.text().contains(SECRET));
 }
 
 #[test]
-fn the_bare_digest_string_becomes_the_object() {
-    let d = digest("operator-token");
-    for from in ["1.5.5", "1.6.0"] {
-        let answer = migrate(&json!(d), from);
-        assert_settings(&answer, json!({"sha256": d}));
-        assert_eq!(answer.report.len(), 1, "{:?}", answer.report);
-        assert!(answer.needs.is_empty());
-        assert!(!answer.report.join("\n").contains(&d));
-    }
-    // A digest as the earlier plugin read it: surrounding whitespace, either case.
-    let answer = migrate(&json!(format!(" \t{}\n", d.to_ascii_uppercase())), "1.6.0");
-    assert_settings(&answer, json!({"sha256": d}));
-}
-
-#[test]
-fn the_object_is_left_alone_so_a_rerun_changes_nothing() {
-    let d = digest("operator-token");
-    let answer = migrate(&json!({"sha256": d}), "1.6.0");
-    assert_settings(&answer, json!({"sha256": d}));
-    assert!(answer.report.is_empty(), "{:?}", answer.report);
-    assert!(answer.needs.is_empty());
-}
-
-#[test]
-fn a_literal_1_5_token_is_replaced_by_its_digest_and_never_reported() {
-    let answer = migrate(&json!({"token": SECRET}), "1.5.5");
-    assert_settings(&answer, json!({"sha256": digest(SECRET)}));
-    assert_eq!(answer.report.len(), 1, "{:?}", answer.report);
-    assert!(answer.report[0].starts_with("settings.token:"));
-    assert!(answer.needs.is_empty());
-    let shown = format!("{answer:?}{:?}", answer.report);
-    assert!(!shown.contains(SECRET), "{shown}");
-}
-
-#[test]
-fn a_1_5_token_reference_cannot_be_hashed_here_and_asks_for_review() {
-    for reference in [
-        json!({"env": "BUSBAR_ADMIN_TOKEN"}),
-        json!({"file": "/run/secrets/admin"}),
+fn a_1_5_token_reference_that_did_not_resolve_is_a_reference() {
+    for doc in [
+        r#"{"token":{"env":"BUSBAR_ADMIN_TOKEN"}}"#,
+        r#"{"token":{"file":"/run/secrets/admin"}}"#,
     ] {
-        let settings = json!({"token": reference});
-        let answer = migrate(&settings, "1.5.5");
-        assert_settings(&answer, settings);
-        assert!(
-            matches!(
-                answer.needs.as_slice(),
-                [MigrateNeed::Review { path, .. }] if path == &["token".to_owned()]
-            ),
-            "{:?}",
-            answer.needs
-        );
+        assert_eq!(classify(doc.as_bytes()).unwrap(), Older::Reference, "{doc}");
     }
 }
 
 #[test]
-fn settings_that_are_no_known_shape_are_left_with_a_review() {
-    for settings in [
-        json!("not-a-digest"),
-        json!({"token": ""}),
-        json!({"sha256": "not-a-digest"}),
-        json!([1]),
-        json!(7),
+fn settings_that_are_no_known_shape_are_refused_with_a_named_text() {
+    for (doc, text) in [
+        ("\"not-a-digest\"", BARE_NOT_A_DIGEST),
+        (
+            "\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"",
+            BARE_NOT_A_DIGEST,
+        ),
+        (r#"{"token":""}"#, TOKEN_EMPTY),
+        (r#"{"token":7}"#, TOKEN_EMPTY),
+        (r#"{"token":null}"#, TOKEN_EMPTY),
+        (r#"{"token":"a","extra":1}"#, SETTINGS_SHAPE),
+        (r#"{"sha256":"not-a-digest"}"#, SETTINGS_SHAPE),
+        ("[1]", SETTINGS_SHAPE),
+        ("7", SETTINGS_SHAPE),
+        ("null", SETTINGS_SHAPE),
+        ("", SETTINGS_SHAPE),
     ] {
-        let answer = migrate(&settings, "1.5.5");
-        assert_settings(&answer, settings.clone());
-        assert!(
-            matches!(answer.needs.as_slice(), [MigrateNeed::Review { .. }]),
-            "{settings}: {:?}",
-            answer.needs
-        );
+        let refusal = classify(doc.as_bytes()).unwrap_err();
+        assert_eq!(refusal.code(), refused::R_CONFIG, "{doc}");
+        assert_eq!(refusal.text(), text, "{doc}");
     }
-}
-
-#[test]
-fn absent_settings_stay_absent() {
-    let answer = migrate(&Value::Null, "1.5.5");
-    assert_settings(&answer, Value::Null);
-    assert!(answer.report.is_empty() && answer.needs.is_empty());
 }

@@ -12,22 +12,16 @@ license.workspace = true
 workspace = true
 
 [lib]
-# cdylib: the DROPPED-IN door (a signed tarball in `plugins/`), exporting `busbar_plugin_door`.
-# rlib: what `cargo test` links, and what a loader test depends on to have the cdylib built.
+# cdylib: the DROPPED-IN image (a signed tarball in `plugins/`), exporting `busbar_plugin`.
+# rlib: what `cargo test` links.
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# THE LOGIC, same repo: its `door::door` is the door this image exports.
+# THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-auth-admin-tokens = { path = "../auth-admin-tokens" }
-busbar-contract = { workspace = true }
+# `export!` is busbar-ffi's, re-exported by the SDK: the cdylib's only busbar edge besides the logic crate.
+busbar-plugin-abi = { workspace = true }
 
 [dev-dependencies]
-# The conformance test loads the built cdylib over the REAL loader (sign, pack, scan, open) and the
-# linked door through the same registry — dev-only, never in the shipped artifact. Same pinned rev as
-# the logic crate's busbar-contract, so one busbar source resolves.
-busbar-plugin-loader = { workspace = true, features = ["test-support"] }
-# `test-seal`: the contract's dev-only TestKernelSeal, lent to the tests' dispatcher as the
-# composition root lends the kernel's, so a verify reveals the credential lines it lends the door.
-busbar-contract = { workspace = true, features = ["test-seal"] }
-serde_json = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+# The one busbar dev-dependency (rule 1b): the safe test host, MemIo, FakeNeeds and the auth suites.
+busbar-plugin-test = { workspace = true }

@@ -1,16 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Admin token digest settings",
-  "description": "The lifecycle settings document is an object holding the SHA-256 digest of the admin token as 64 lowercase hex characters, and nothing else. The digest of an empty token is refused. Configure a digest, never the token.",
-  "type": "object",
-  "properties": {
-    "sha256": {
+  "description": "The settings document is an object holding the SHA-256 digest of the admin token as 64 lowercase hex characters, and nothing else. The digest of an empty token is refused. Configure a digest, never the token. Two earlier shapes are still read and converted to that object when the plugin opens: a bare digest string, and a 1.5 object holding the token itself (which may be written as a secret reference).",
+  "anyOf": [
+    {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "writeOnly": true,
+          "pattern": "^[0-9a-f]{64}$",
+          "not": { "const": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+        }
+      },
+      "required": ["sha256"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 1, "writeOnly": true }
+      },
+      "required": ["token"],
+      "additionalProperties": false
+    },
+    {
       "type": "string",
       "writeOnly": true,
-      "pattern": "^[0-9a-f]{64}$",
-      "not": { "const": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+      "pattern": "^\\s*[0-9a-fA-F]{64}\\s*$"
     }
-  },
-  "required": ["sha256"],
-  "additionalProperties": false
+  ]
 }

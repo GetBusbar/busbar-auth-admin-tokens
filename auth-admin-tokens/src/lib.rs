@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The built-in `admin-tokens` ADMIN auth PLUGIN.
+//! The built-in `admin-tokens` ADMIN auth PLUGIN (MIN-3, `kind: auth`).
 //!
 //! A module for the `admin_auth:` chain (the parallel chain gating `/admin/v1/*`): the single
 //! operator admin token, presented as `Authorization: Bearer` or `X-Admin-Token`. Architecturally a
@@ -10,38 +10,51 @@
 //! INSIDE the module: selecting a carrier before the compare would reintroduce the timing observable
 //! the fold kills.
 //!
-//! ## One door
+//! ## One plugin, one `verify`
 //!
-//! [`door::door`] is the plugin's door, built by `plugin_door!` (the SDK's `auth_verify_door!` shape plus a `migrate` slot) over
-//! [`AdminTokens`]: a `kind: auth` plugin that states `CAP_INBOUND` only, reads its two credential
-//! lines (`authorization` for the Bearer, and `x-admin-token`), names both for the transport to strip
-//! whatever its verdict, and judges on the spot. A build that LINKS this crate registers that door as
-//! its `admin-tokens` row; the dropped-in build (`busbar-auth-admin-tokens-plugin`) exports the SAME
-//! door as `busbar_plugin_door`. The crate holds no `unsafe`.
+//! [`AdminTokens`] implements the SDK's `Auth` kind trait (`verify` only: pure compute, no Need) and
+//! `Open`. It declares both credential lines with `D_CRED_HEADER` (core strips them upstream whatever
+//! the verdict, so the plugin names no strip of its own), declares `FB_OPERATOR` (the operator
+//! credential), and answers `ID_SUBJECT` `admin` with `F_CACHE_S` 0 (a compare against a value the
+//! operator can rotate is never worth caching). Core owns the verdict cache, the redaction and every
+//! retry: this crate holds none of them.
+//!
+//! ## `open` is the migration
+//!
+//! Settings are the `{"sha256": "<64 lower-case hex>"}` object. Earlier shapes (a bare digest string,
+//! a 1.5 literal `token`) are converted by [`migrate`] on every load path and handed back through
+//! `Open::settled` as the canonical object; the 1.5 `token` reference form arrives resolved through
+//! `D_REF_PATH`. A reload is a new `open`: a rotated digest is a new instance, the old one serving
+//! until the swap. The crate holds no `unsafe`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use busbar_contract::abi::auth::{AuthPoints, AuthTail};
-use busbar_contract::abi::mechanism::door::{MarkWord, Statement};
-use busbar_contract::abi::sdk::auth_door::{
-    carrier, strip_field, verify_tail, with_operator, with_tail, Answer, Strip, Verdict,
-    VerifiedIdentity, VerifyOp, VerifyPlugin, VerifyView,
-};
-use busbar_contract::abi::sdk::door::statement;
-use busbar_contract::abi::sdk::hmac::sha256;
-use busbar_contract::abi::sdk::life::Refusal;
-use busbar_contract::constant_time_eq;
-use busbar_contract::secure::{SecureArray, SecureString};
-use std::task::Poll;
+use busbar_plugin_abi::auth::{self, AuthReq};
+use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::need::ChainBytes;
+use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_abi::records::{settled, tag, Full, Out, Writer};
+use busbar_plugin_abi::Auth;
+
+mod migrate;
+
+#[cfg(test)]
+#[path = "tests/lib_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+mod settings_schema_tests;
+
+#[cfg(test)]
+#[path = "tests/migrate_tests.rs"]
+mod migrate_tests;
 
 /// The fixed principal id the operator admin token identifies as. The built-in operator credential
 /// carries FULL admin scope by definition (it is the root credential the deployment was born with);
 /// group-mapped external principals get their scope from `group_map:` instead.
 pub(crate) const ADMIN_TOKENS_PRINCIPAL_ID: &str = "admin";
-
-/// The module name: the `admin_auth:` chain entry this module answers.
-pub(crate) const ADMIN_TOKENS_MODULE_NAME: &str = "admin-tokens";
 
 /// The second carrier the operator token may arrive on (lower-case); the first is the Bearer.
 pub(crate) const ADMIN_TOKEN_HEADER: &str = "x-admin-token";
@@ -49,8 +62,15 @@ pub(crate) const ADMIN_TOKEN_HEADER: &str = "x-admin-token";
 /// The line the Bearer arrives on (lower-case), as `Bearer <token>`.
 pub(crate) const AUTHORIZATION_HEADER: &str = "authorization";
 
-/// The length of a SHA-256 digest in hex: the configured digest's, and each presented token's.
-const DIGEST_HEX_LEN: usize = 64;
+/// The length of a SHA-256 digest in hex.
+pub(crate) const DIGEST_HEX_LEN: usize = 64;
+
+/// A SHA-256 digest as bytes: the configured digest, and what each presented token hashes to.
+pub(crate) type Sha256 = [u8; 32];
+
+/// JSON Schema for the settings document, embedded in the describe answer. It covers every shape
+/// `check` accepts (the canonical object and the older ones `open` converts).
+const SETTINGS_SCHEMA: &str = include_str!("../settings.schema.json");
 
 /// A field value as header text (as `HeaderValue::to_str`): visible ASCII, space or tab; any other
 /// byte makes the value no text at all.
@@ -74,18 +94,62 @@ fn bearer_of_text(text: &str) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
 }
 
-/// The operator identity.
-fn operator() -> VerifiedIdentity {
-    VerifiedIdentity {
-        subject: ADMIN_TOKENS_PRINCIPAL_ID.to_string(),
-        ..VerifiedIdentity::default()
+/// What one presented credential line comes to.
+#[derive(Debug, PartialEq, Eq)]
+enum Line<'a> {
+    /// The credential this line carries.
+    Token(&'a str),
+    /// A line this plugin does not read (another scheme): silently absent.
+    Other,
+    /// A value that is not header text: read as absent, and logged (never the value).
+    NotText,
+    /// A line that is present and carries no token: read as absent, and logged.
+    NoToken,
+}
+
+/// The Bearer off one `authorization` line. Another scheme is a silent absence.
+fn bearer_line(value: &[u8]) -> Line<'_> {
+    let Some(text) = header_text(value) else {
+        return Line::NotText;
+    };
+    match bearer_of_text(text) {
+        Some(token) => Line::Token(token),
+        None => {
+            let scheme = text.split_once(' ').map_or(text, |(scheme, _)| scheme);
+            if scheme.eq_ignore_ascii_case("bearer") {
+                Line::NoToken
+            } else {
+                Line::Other
+            }
+        }
     }
 }
 
+/// The token off one `X-Admin-Token` line, verbatim (as 1.5.5 compared it: a padded value is a
+/// different credential). A value that is not header text, or is empty, is read as absent, never a
+/// presented wrong credential.
+fn header_line(value: &[u8]) -> Line<'_> {
+    match header_text(value) {
+        None => Line::NotText,
+        Some("") => Line::NoToken,
+        Some(text) => Line::Token(text),
+    }
+}
+
+/// What the fold decides.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// No credential presented: not this plugin's (a chain that ends all-`Pass` is denied).
+    Pass,
+    /// The operator identity.
+    Identity,
+    /// A credential was presented and does not match.
+    Reject,
+}
+
 /// Judge every presented line of each carrier (`bearers` off the `authorization` lines, `headers`
-/// off the `x-admin-token` lines) against the configured admin token hash (the lower-case SHA-256
-/// hex [`digest_of`] reads off the settings), comparing each with `matches` ([`token_matches`]; the
-/// parameter is the seam that lets a test count the compares).
+/// off the `x-admin-token` lines) against the configured admin token digest, comparing each with
+/// `matches` ([`token_matches`]; the parameter is the seam that lets a test count the compares).
 ///
 /// Timing stance: once any credential is presented, BOTH carriers are hashed and compared
 /// unconditionally (an absent one against a fixed placeholder whose result is discarded) and the
@@ -94,45 +158,33 @@ fn operator() -> VerifiedIdentity {
 /// compare, so it runs over fixed-length digests and reveals neither the configured token's length
 /// nor a partial match.
 ///
-/// No credential presented ⇒ `Pass` (a chain that ends all-`Pass` is denied, fail-closed).
-///
-/// A credential presented and not matching is a wrong credential, whatever its shape: `Reject`,
-/// terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to the next
-/// `admin_auth:` module.
+/// No credential presented is `Pass`. A credential presented and not matching is a wrong credential,
+/// whatever its shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not
+/// passed on to the next `admin_auth:` module.
 fn judge(
-    configured_hash: &str,
+    configured: &Sha256,
     bearers: &[&str],
     headers: &[&str],
-    matches: impl Fn(&str, &str) -> bool,
+    matches: impl Fn(&str, &Sha256) -> bool,
 ) -> Verdict {
     if bearers.is_empty() && headers.is_empty() {
         return Verdict::Pass;
     }
-    let bearer_match = carrier_matches(bearers, configured_hash, &matches);
-    let header_match = carrier_matches(headers, configured_hash, &matches);
+    let bearer_match = carrier_matches(bearers, configured, &matches);
+    let header_match = carrier_matches(headers, configured, &matches);
     if std::hint::black_box(bearer_match | header_match) != 0 {
-        return Verdict::Identity(operator());
+        return Verdict::Identity;
     }
-    // A credential was presented and no carrier matched. Neither the token nor the digest is
-    // logged.
-    tracing::info!(
-        module = ADMIN_TOKENS_MODULE_NAME,
-        "admin token refused: token mismatch"
-    );
     Verdict::Reject
 }
 
-/// Whether `token` is the configured admin token: its SHA-256 digest in lower-case hex, compared
-/// with `configured_hash` in constant time. The digest and its hex are derived from the presented
-/// secret, so both are wiped when the compare is done.
-fn token_matches(token: &str, configured_hash: &str) -> bool {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = sha256(&[token.as_bytes()]);
-    let mut hex = SecureArray::<DIGEST_HEX_LEN>::zeroed();
-    for (pair, &b) in hex.as_chunks_mut::<2>().0.iter_mut().zip(digest.iter()) {
-        *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
+/// Whether `token` is the configured admin token: its SHA-256 digest (through the host's crypto),
+/// compared with the configured digest in constant time. A host that cannot digest never matches.
+fn token_matches(h: &Host, token: &str, configured: &Sha256) -> bool {
+    match h.digest(Hash::Sha256, token.as_bytes()) {
+        Ok(digest) => digest.ct_eq(configured),
+        Err(_) => false,
     }
-    constant_time_eq(&hex, configured_hash)
 }
 
 /// What an absent carrier is compared as, so a request presenting one carrier costs what one
@@ -144,8 +196,8 @@ const ABSENT_PLACEHOLDER: &str = "";
 /// compared, with no short circuit; an absent carrier is compared once as [`ABSENT_PLACEHOLDER`].
 fn carrier_matches(
     copies: &[&str],
-    configured_hash: &str,
-    matches: &impl Fn(&str, &str) -> bool,
+    configured: &Sha256,
+    matches: &impl Fn(&str, &Sha256) -> bool,
 ) -> u8 {
     let presented = !copies.is_empty();
     let compared: &[&str] = if presented {
@@ -155,13 +207,13 @@ fn carrier_matches(
     };
     let mut every = 1u8;
     for &token in compared {
-        every &= std::hint::black_box(u8::from(matches(token, configured_hash)));
+        every &= std::hint::black_box(u8::from(matches(token, configured)));
     }
     u8::from(presented) & every
 }
 
-/// The refusal of a settings document that is not the one-member object this plugin takes. It never
-/// echoes what it was given.
+/// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
+/// was given.
 pub(crate) const SETTINGS_SHAPE: &str = "settings: must be an object {\"sha256\": \"<64 lowercase \
                                 hex characters>\"}, the SHA-256 digest of the admin token and \
                                 nothing else (the value is not echoed)";
@@ -177,7 +229,8 @@ pub(crate) const EMPTY_TOKEN: &str = "settings: sha256 is the digest of an empty
                                refused (the value is not echoed)";
 
 /// SHA-256 of the empty string: the digest of a blank admin token.
-const EMPTY_TOKEN_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+pub(crate) const EMPTY_TOKEN_SHA256: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 /// Whether `text` is a SHA-256 digest as this plugin takes it: 64 lower-case hex characters.
 pub(crate) fn is_digest(text: &str) -> bool {
@@ -187,26 +240,56 @@ pub(crate) fn is_digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// The configured digest out of the settings document: exactly the object `{"sha256": "<64
-/// lower-case hex characters>"}`, with JSON whitespace allowed around the object, its key, the
-/// colon and its value. Fail-closed: anything else is refused. Always hash the token before
-/// configuring it: a raw token that is itself 64 hex characters is indistinguishable from a digest
-/// and would be interpreted as one.
-///
-/// The document is read in place and the digest copied once, into one wiping buffer.
+/// The digest bytes of 64 lower-case hex characters already checked by [`is_digest`].
+fn digest_bytes(text: &str) -> Sha256 {
+    let mut out = [0u8; 32];
+    for (byte, pair) in out.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+        *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
+    }
+    out
+}
+
+/// One lower-case hex digit's value (0 for anything else; callers pass checked text).
+const fn nibble(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        _ => 0,
+    }
+}
+
+/// A digest as 64 lower-case hex characters.
+pub(crate) fn digest_hex(digest: &Sha256) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(DIGEST_HEX_LEN);
+    for &b in digest {
+        text.push(char::from(HEX[usize::from(b >> 4)]));
+        text.push(char::from(HEX[usize::from(b & 0xf)]));
+    }
+    text
+}
+
+/// The configured digest out of the canonical settings object: exactly `{"sha256": "<64 lower-case
+/// hex characters>"}`, with JSON whitespace allowed around the object, its key, the colon and its
+/// value. `Ok(None)` is a document that is not that object (an older shape for [`migrate`], or
+/// nothing this plugin takes); `Err` is the canonical object holding a value that is no digest.
+/// Always hash the token before configuring it: a raw token that is itself 64 hex characters is
+/// indistinguishable from a digest and would be interpreted as one.
 ///
 /// # Errors
-/// [`SETTINGS_SHAPE`] for any other document; [`NOT_A_DIGEST`] for a `sha256` that is not 64
-/// lower-case hex characters; [`EMPTY_TOKEN`] for the digest of an empty token.
-pub(crate) fn digest_of(settings: &[u8]) -> Result<SecureString, &'static str> {
-    let digest = digest_text(settings).ok_or(SETTINGS_SHAPE)?;
-    if !is_digest(digest) {
+/// [`NOT_A_DIGEST`] for a `sha256` that is not 64 lower-case hex characters; [`EMPTY_TOKEN`] for the
+/// digest of an empty token.
+pub(crate) fn canonical_digest(settings: &[u8]) -> Result<Option<Sha256>, &'static str> {
+    let Some(text) = digest_text(settings) else {
+        return Ok(None);
+    };
+    if !is_digest(text) {
         return Err(NOT_A_DIGEST);
     }
-    if digest == EMPTY_TOKEN_SHA256 {
+    if text == EMPTY_TOKEN_SHA256 {
         return Err(EMPTY_TOKEN);
     }
-    Ok(SecureString::from(digest))
+    Ok(Some(digest_bytes(text)))
 }
 
 /// JSON whitespace: the four characters RFC 8259 allows between tokens.
@@ -238,75 +321,43 @@ fn digest_text(settings: &[u8]) -> Option<&str> {
         .then_some(value)
 }
 
-/// The Bearer off one `authorization` line. A value that is not header text, or a Bearer with no
-/// token, is read as absent and says so in the log (never the value). Another scheme is a silent
-/// absence.
-fn bearer_line(value: &[u8]) -> Option<&str> {
-    let Some(text) = header_text(value) else {
-        note_malformed(AUTHORIZATION_HEADER);
-        return None;
-    };
-    let token = bearer_of_text(text);
-    if token.is_none() {
-        let scheme = text.split_once(' ').map_or(text, |(scheme, _)| scheme);
-        if scheme.eq_ignore_ascii_case("bearer") {
-            note_no_token(AUTHORIZATION_HEADER);
-        }
+/// The refusal of settings no supported shape matches, as `R_CONFIG` text naming the document.
+pub(crate) fn config_refusal(text: &'static str) -> Fail {
+    Fail::refused_because(refused::R_CONFIG, text)
+}
+
+/// The settings as `open` reads them: the digest to judge against, and the canonical object when the
+/// settings arrived in an older shape (so `settled` can hand it back).
+pub(crate) struct Settings {
+    /// The configured admin token digest.
+    pub(crate) digest: Sha256,
+    /// The canonical `{"sha256": ..}` object, when the settings were converted.
+    pub(crate) canonical: Option<String>,
+}
+
+/// Read `settings` in any supported shape (the canonical object first, then [`migrate`]'s earlier
+/// shapes). `opening` is `open` (reports a conversion in the log, refuses an unresolved reference)
+/// as against `check` (a DRY_RUN: no report, a reference is a shape that will resolve).
+pub(crate) fn read(h: &Host, settings: &[u8], opening: bool) -> Result<Settings, Fail> {
+    match canonical_digest(settings) {
+        Ok(Some(digest)) => Ok(Settings {
+            digest,
+            canonical: None,
+        }),
+        Ok(None) => migrate::convert(h, settings, opening),
+        Err(reason) => Err(config_refusal(reason)),
     }
-    token
 }
 
-/// The token off one `X-Admin-Token` line, verbatim (as 1.5.5 compared it: a padded value is a
-/// different credential). A value that is not header text, or is empty, is read as absent, never a
-/// presented wrong credential, and says so in the log (never the value).
-fn header_line(value: &[u8]) -> Option<&str> {
-    let Some(text) = header_text(value) else {
-        note_malformed(ADMIN_TOKEN_HEADER);
-        return None;
-    };
-    if text.is_empty() {
-        note_no_token(ADMIN_TOKEN_HEADER);
-        return None;
-    }
-    Some(text)
-}
-
-/// The log line for a credential line that is not header text.
-fn note_malformed(line: &str) {
-    tracing::info!(
-        module = ADMIN_TOKENS_MODULE_NAME,
-        line,
-        "admin token line is not header text and is read as absent"
-    );
-}
-
-/// The log line for a credential line that is present but carries no token.
-fn note_no_token(line: &str) {
-    tracing::info!(
-        module = ADMIN_TOKENS_MODULE_NAME,
-        line,
-        "admin token line carries no token and is read as absent"
-    );
-}
-
-/// The plugin: the configured admin token's SHA-256 hex digest (never the raw token).
+/// The plugin: the configured admin token's SHA-256 digest (never the raw token).
 ///
-/// The digest sits behind a lock so a `reload` carrying a ROTATED digest replaces it in place: the
-/// new token is accepted and the old one refused without a re-open. The digest is held wiping: a
-/// replaced or dropped digest is zeroed.
-///
-/// `Debug` is implemented by hand and never prints the digest.
+/// Immutable: a reload carrying a rotated digest is a new `open`, the old instance serving until the
+/// swap, so no lock guards the digest. `Debug` is implemented by hand and never prints it.
 pub(crate) struct AdminTokens {
-    configured_hash: std::sync::RwLock<SecureString>,
-}
-
-impl AdminTokens {
-    /// The digest this instance judges against now.
-    fn digest(&self) -> std::sync::RwLockReadGuard<'_, SecureString> {
-        self.configured_hash
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+    /// The digest this instance judges against.
+    digest: Sha256,
+    /// The canonical settings, when `open` converted an older shape.
+    canonical: Option<String>,
 }
 
 impl std::fmt::Debug for AdminTokens {
@@ -315,94 +366,97 @@ impl std::fmt::Debug for AdminTokens {
     }
 }
 
-impl VerifyPlugin for AdminTokens {
-    fn validate(settings: &[u8]) -> Result<(), Refusal> {
-        digest_of(settings).map(|_| ()).map_err(Refusal::failed)
-    }
-
-    fn open_refusing(settings: &[u8], _secrets: &[&[u8]]) -> Result<Self, Refusal> {
+impl Open for AdminTokens {
+    async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+        let settings = config.with(|bytes| read(h, bytes, true))?;
         Ok(Self {
-            configured_hash: std::sync::RwLock::new(digest_of(settings).map_err(Refusal::failed)?),
+            digest: settings.digest,
+            canonical: settings.canonical,
         })
     }
 
-    /// A reload (the host's `refresh`): the settings it carries are read as `open` reads them, so a
-    /// rotated digest replaces the one held and is judged from the next request on. Settings that
-    /// are not a digest are refused (FAILED, never echoing the value) and logged, and the digest
-    /// held stands: dropping to no digest would answer `Pass`, and a held instance never stops
-    /// judging. Nothing is cached, so nothing is dropped: `0`.
-    fn reload(&self, settings: &[u8], _secrets: &[&[u8]]) -> Result<u64, Refusal> {
-        match digest_of(settings) {
-            Ok(digest) => {
-                *self
-                    .configured_hash
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = digest;
-                Ok(0)
-            }
-            Err(reason) => {
-                tracing::warn!(
-                    module = ADMIN_TOKENS_MODULE_NAME,
-                    reason,
-                    "admin token refresh refused: the held digest stands"
-                );
-                Err(Refusal::failed(reason))
-            }
+    fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
+        match &self.canonical {
+            Some(bag) => settled::config(w, bag.as_bytes()),
+            None => Ok(()),
         }
     }
 
-    /// Every presented `authorization` line (for its Bearer) and `X-Admin-Token` line is put to the
-    /// fold in one call, so the fold is the module's own: a carrier sent on more than one line
-    /// matches only if every copy does. Whatever the verdict, both lines are named for the transport
-    /// to strip: they are this module's credential lines.
-    fn verify_ticketed(&self, request: &VerifyView<'_>, _op: &VerifyOp) -> Poll<Answer> {
-        // Snapshot the digest and release the lock before parsing carriers or invoking arbitrary
-        // tracing subscribers. The snapshot is a wiping stack copy, not a heap clone: the held
-        // digest is always `DIGEST_HEX_LEN` hex characters (`digest_of`); anything else is judged
-        // against an empty digest, which no presented token's digest ever equals.
-        let mut snapshot = SecureArray::<DIGEST_HEX_LEN>::zeroed();
-        let whole = {
-            let held = self.digest();
-            let held = held.as_bytes();
-            let whole = held.len() == DIGEST_HEX_LEN;
-            if whole {
-                snapshot.copy_from_slice(held);
-            }
-            whole
-        };
-        let digest = if whole {
-            std::str::from_utf8(&snapshot[..]).unwrap_or_default()
-        } else {
-            ""
-        };
-        let mut bearers = Copies::new();
-        let mut headers = Copies::new();
-        for (name, value) in request.lines() {
-            if name.eq_ignore_ascii_case(AUTHORIZATION_HEADER.as_bytes()) {
-                bearers.extend(bearer_line(value));
-            } else if name.eq_ignore_ascii_case(ADMIN_TOKEN_HEADER.as_bytes()) {
-                headers.extend(header_line(value));
-            }
-        }
-        let verdict = judge(
-            digest,
-            bearers.as_slice(),
-            headers.as_slice(),
-            token_matches,
-        );
-        Poll::Ready(Answer {
-            fixed_strips: STRIPS,
-            ..verdict.into()
-        })
+    fn check(h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        read(h, config, false).map(|_| ())
+    }
+
+    fn describe(d: &mut Describe<'_>) {
+        d.methods(auth::M_VERIFY)
+            .facts(auth::FB_OPERATOR)
+            .schema(SETTINGS_SCHEMA)
+            .ref_path("/token")
+            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER)
+            .item_text(auth::tag::D_CRED_HEADER, ADMIN_TOKEN_HEADER);
     }
 }
 
-/// The lines every answer names for the transport to strip, whatever the verdict: this module's
-/// two credential lines, as a `const` list so an answer allocates none.
-const STRIPS: &[Strip] = &[
-    strip_field(AUTHORIZATION_HEADER),
-    strip_field(ADMIN_TOKEN_HEADER),
-];
+impl Auth for AdminTokens {
+    /// Every presented `authorization` line (for its Bearer) and `X-Admin-Token` line is put to the
+    /// fold in one call, so the fold is the module's own: a carrier sent on more than one line
+    /// matches only if every copy does. Both lines are declared `D_CRED_HEADER`, so core strips them
+    /// upstream whatever the verdict.
+    fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+        let mut bearers = Copies::new();
+        let mut headers = Copies::new();
+        for pair in req.headers.get() {
+            let name = pair.name.get();
+            let value = pair.value.get();
+            if name.eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
+                bearers.extend(note(h, AUTHORIZATION_HEADER, bearer_line(value)));
+            } else if name.eq_ignore_ascii_case(ADMIN_TOKEN_HEADER) {
+                headers.extend(note(h, ADMIN_TOKEN_HEADER, header_line(value)));
+            }
+        }
+        let verdict = judge(
+            &self.digest,
+            bearers.as_slice(),
+            headers.as_slice(),
+            |token, configured| token_matches(h, token, configured),
+        );
+        match verdict {
+            Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
+            Verdict::Reject => {
+                // Neither the token nor the digest is logged.
+                h.log(level::INFO, "admin token refused: token mismatch");
+                Err(Fail::refused(auth::BAD_CREDENTIAL))
+            }
+            Verdict::Identity => {
+                out.put_text(tag::ID_SUBJECT, ADMIN_TOKENS_PRINCIPAL_ID)?;
+                out.put_fact(auth::F_CACHE_S, 0)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The token a line carries, if any; a line that is present but yields none says so in the log
+/// (the line's name, never its value).
+fn note<'a>(h: &Host, line: &str, parsed: Line<'a>) -> Option<&'a str> {
+    match parsed {
+        Line::Token(token) => Some(token),
+        Line::Other => None,
+        Line::NotText => {
+            h.log(
+                level::INFO,
+                &format!("admin token line {line} is not header text and is read as absent"),
+            );
+            None
+        }
+        Line::NoToken => {
+            h.log(
+                level::INFO,
+                &format!("admin token line {line} carries no token and is read as absent"),
+            );
+            None
+        }
+    }
+}
 
 /// The presented copies of one carrier, in order: inline for the usual one or two lines, spilled to
 /// the heap only for a request repeating a carrier more often, so the common verify collects its
@@ -453,105 +507,4 @@ impl<'a> Copies<'a> {
     }
 }
 
-/// The credential lines `verify` reads, the Statement's carrier word marks: the host lends exactly
-/// these.
-const CARRIERS: &[MarkWord] = &[carrier(AUTHORIZATION_HEADER), carrier(ADMIN_TOKEN_HEADER)];
-
-/// The auth tail: inbound only, judged on the spot, nothing cached (a compare against a value the
-/// operator can rotate is never worth caching), reading its two credential lines. It states that it
-/// IS the operator credential, and the principal id its identity carries: the host finds the
-/// operator credential's row by this fact, never by its name.
-const TAIL: &AuthTail = &with_operator(verify_tail(0, AuthPoints::HEAD), ADMIN_TOKENS_PRINCIPAL_ID);
-
-/// The concurrency the plugin states it serves.
-pub(crate) const CONCURRENCY: u32 = 1024;
-
-/// JSON Schema for the lifecycle settings document, embedded in the signed Statement.
-const SETTINGS_SCHEMA: &[u8] = include_bytes!("../settings.schema.json");
-
-/// What the plugin states: its name, version, the concurrency it serves ([`CONCURRENCY`]: a pure
-/// compare holding only the rotatable digest, like the other verifiers) and its two carriers.
-pub(crate) const STATEMENT: Statement = with_tail(
-    Statement {
-        settings_schema: busbar_contract::abi::mechanism::call::Blob::json(SETTINGS_SCHEMA),
-        mark_words: CARRIERS.as_ptr(),
-        mark_words_len: CARRIERS.len(),
-        ..statement(
-            ADMIN_TOKENS_MODULE_NAME,
-            env!("CARGO_PKG_VERSION"),
-            CONCURRENCY,
-        )
-    },
-    TAIL,
-);
-
-/// The door: `door::door`, the plugin's `DoorFn`. A build that links this crate registers it as the
-/// `admin-tokens` row; `busbar-auth-admin-tokens-plugin` exports it as `busbar_plugin_door`.
-// busbar:request-path
-#[cfg_attr(
-    not(test),
-    deny(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect,
-        clippy::or_fun_call,
-        clippy::needless_pass_by_value,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
-    )
-)]
-mod door {
-    // `auth_verify_door!`'s own expansion with this plugin's `migrate:` slot added (the SDK's verify-only
-    // macro takes none): earlier settings shapes become the `{sha256}` object through the door. The
-    // shape check `auth_verify_door!` runs over the Statement is unsafe to call, so it is not repeated
-    // here; the Statement test pins the same fact (`CAP_INBOUND` only).
-
-    busbar_contract::plugin_door! {
-        ops: busbar_contract::abi::auth::Ops,
-        statement: super::STATEMENT,
-        lifecycle: life(busbar_contract::abi::sdk::auth_door::Verifier<super::AdminTokens>),
-        migrate: busbar_contract::abi::sdk::migrate::Migrator<super::migrate::AdminTokensMigration>,
-        kind_ops: {
-            verify: busbar_contract::abi::sdk::Safe<
-                busbar_contract::abi::sdk::auth_door::Verify<super::AdminTokens>>,
-            begin_login: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::BeginLoginIn,
-                busbar_contract::abi::auth::BeginLoginOut>>,
-            complete_login: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::CompleteLoginIn,
-                busbar_contract::abi::auth::IdentifyOut>>,
-            open_outbound: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::OpenOutboundIn,
-                busbar_contract::abi::auth::OpenOutboundOut>>,
-            outbound_ready: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::OutboundReadyIn,
-                busbar_contract::abi::auth::OutboundReadyOut>>,
-            fields: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::FieldsIn,
-                busbar_contract::abi::auth::FieldsOut>>,
-            // No `CAP_PROVISION`: the provisioning mount answers REFUSED.
-            serve: busbar_contract::abi::sdk::Safe<busbar_contract::abi::sdk::auth_door::NotServed<
-                super::AdminTokens, busbar_contract::abi::auth::ServeIn,
-                busbar_contract::abi::auth::ServeOut>>,
-        },
-    }
-}
-
-mod migrate;
-
-#[cfg(test)]
-#[path = "tests/lib_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-mod settings_schema_tests;
-
-#[cfg(test)]
-#[path = "tests/migrate_tests.rs"]
-mod migrate_tests;
-
-/// The plugin ABI entry and generated registration constant.
-pub use door::{door, MACRO_DOOR};
+busbar_plugin_abi::plugin!(Auth, AdminTokens, former_names: "admin-tokens");
