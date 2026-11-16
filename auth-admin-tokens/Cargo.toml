@@ -12,27 +12,19 @@ license.workspace = true
 workspace = true
 
 [lib]
-# rlib only: the logic and its door. A build that LINKS this crate registers `door::door` as its
+# rlib only: the logic and its `PLUGIN` header. A build that LINKS this crate registers `PLUGIN` as its
 # `admin-tokens` row (no symbol is exported from here); the dropped-in cdylib is
-# `busbar-auth-admin-tokens-plugin` (same repo), which exports the same door as `busbar_plugin_door`.
+# `busbar-auth-admin-tokens-plugin` (same repo), which exports the same header as `busbar_plugin`.
 crate-type = ["rlib"]
 
 [dependencies]
-# The one busbar crate this plugin names (#40: a plugin depends on the contract only), pinned to the
-# rev in the repo's `.busbar-ref`.
-busbar-contract = { workspace = true }
-tracing = { workspace = true }
-# The settings migration reads and writes the operator's settings section as JSON (`Migrate` takes and
-# returns `serde_json::Value`); the runtime settings reader is hand-written and takes no JSON crate.
-serde_json = { workspace = true }
-# Wipes the presented token's digest after the compare.
-zeroize = { workspace = true }
+# The one busbar crate this plugin names (IF 15 rule 1a), pinned to the rev in the repo's `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
+# The settings migration reads an older settings document (a bare string, a 1.5 `token` object); the
+# runtime settings reader is hand-written and takes no JSON crate. sonic-rs is the sanctioned parser.
+sonic-rs = { workspace = true }
 
 [dev-dependencies]
-busbar-contract = { workspace = true, features = ["test-seal"] }
+# Dev-only: the schema test validates the embedded schema against representative documents.
 jsonschema = { workspace = true }
-
-busbar-plugin-loader = { workspace = true, features = ["test-support"] }
-# The safe test host (SDK-SAFE-TEST-HOST): the reentrant-refresh test stays raw until the "close-outcome observation" SDK row lands.
-busbar-plugin-test = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["fmt"] }
+serde_json = { workspace = true }
