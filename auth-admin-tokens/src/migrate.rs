@@ -41,7 +41,7 @@ pub(crate) const BARE_NOT_A_DIGEST: &str = "settings: a bare string must be the 
                                \"<digest>\"} (the value is not echoed)";
 
 /// An earlier settings shape, read and not yet hashed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum Older {
     /// The bare digest string, already normalized to its lower-case digest.
     Digest(Sha256),
@@ -49,6 +49,16 @@ pub(crate) enum Older {
     Literal(String),
     /// A 1.5 `token` that is still a reference object.
     Reference,
+}
+
+impl std::fmt::Debug for Older {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Digest(_) => "Digest([REDACTED])",
+            Self::Literal(_) => "Literal([REDACTED])",
+            Self::Reference => "Reference",
+        })
+    }
 }
 
 /// Classify `settings` as an earlier shape.
