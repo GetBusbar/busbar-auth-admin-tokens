@@ -38,6 +38,16 @@ fn a_literal_1_5_token_is_classified_and_never_shown() {
 }
 
 #[test]
+fn migration_debug_does_not_disclose_the_token_or_its_digest() {
+    let literal = classify(format!("{{\"token\":\"{SECRET}\"}}").as_bytes()).unwrap();
+    assert_eq!(format!("{literal:?}"), "Literal([REDACTED])");
+
+    let digest = classify(format!("\"{DIGEST}\"").as_bytes()).unwrap();
+    assert_eq!(format!("{digest:?}"), "Digest([REDACTED])");
+    assert_eq!(format!("{:?}", Older::Reference), "Reference");
+}
+
+#[test]
 fn a_1_5_token_reference_that_did_not_resolve_is_a_reference() {
     for doc in [
         r#"{"token":{"env":"BUSBAR_ADMIN_TOKEN"}}"#,
