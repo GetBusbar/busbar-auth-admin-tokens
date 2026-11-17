@@ -121,6 +121,34 @@ fn the_carriers_and_the_fold() {
     suites::auth(&PLUGIN, SETTINGS, FakeNeeds::new(), &cases);
 }
 
+/// `Authorization: Bearer` is the only carrier (busbar#314; ADMIN-API 1.6 §8.1): an `X-Admin-Token`
+/// line is not a credential line, so it presents nothing, right or wrong, and never rescues a wrong
+/// Bearer.
+#[test]
+fn an_x_admin_token_line_is_not_a_credential() {
+    let right = [line("x-admin-token", TOKEN)];
+    let wrong = [line("x-admin-token", "not-the-token")];
+    let wrong_bearer_right_header = [
+        line("authorization", "Bearer not-the-token"),
+        line("x-admin-token", TOKEN),
+    ];
+    let right_bearer_wrong_header = [
+        line("authorization", "Bearer the-operator-token"),
+        line("x-admin-token", "not-the-token"),
+    ];
+    suites::auth(
+        &PLUGIN,
+        SETTINGS,
+        FakeNeeds::new(),
+        &[
+            case(&right, Expect::NotMine),
+            case(&wrong, Expect::NotMine),
+            case(&wrong_bearer_right_header, Expect::Rejected(BAD_CREDENTIAL)),
+            case(&right_bearer_wrong_header, Expect::Subject("admin")),
+        ],
+    );
+}
+
 /// A rotated digest is a new `open`: the new token is accepted and the old one refused.
 #[test]
 fn a_rotated_digest_accepts_the_new_token_and_refuses_the_old() {
