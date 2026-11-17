@@ -21,29 +21,19 @@ fn settings_of(d: &str) -> String {
 fn is_secret(token: &str, _configured: &Sha256) -> bool {
     token == "secret"
 }
-
-/// The fold over at most one line per carrier, as `verify` runs it.
-fn fold(bearer: Option<&str>, header: Option<&str>) -> Verdict {
-    judge(&[0; 32], bearer.as_slice(), header.as_slice(), is_secret)
+/// The fold over at most one Bearer line, as `verify` runs it.
+fn fold(bearer: Option<&str>) -> Verdict {
+    judge(&[0; 32], bearer.as_slice(), is_secret)
 }
 
 #[test]
 fn no_credential_passes() {
-    assert_eq!(fold(None, None), Verdict::Pass);
+    assert_eq!(fold(None), Verdict::Pass);
 }
 
-/// Both carriers matching (where `|` and `^` differ) still identifies.
 #[test]
-fn either_carrier_identifies() {
-    for (b, hd) in [
-        (Some("secret"), None),
-        (None, Some("secret")),
-        (Some("secret"), Some("secret")),
-        (Some("secret"), Some("wrong")),
-        (Some("wrong"), Some("secret")),
-    ] {
-        assert_eq!(fold(b, hd), Verdict::Identity, "({b:?},{hd:?})");
-    }
+fn the_bearer_identifies() {
+    assert_eq!(fold(Some("secret")), Verdict::Identity);
 }
 
 /// A credential presented and not matching is a wrong credential whatever its shape: terminal, so a
@@ -61,16 +51,8 @@ fn non_matching_credentials_of_any_shape_never_identify() {
         "secret-but-longer",
         "secre",
     ] {
-        for (bearer, header) in [
-            (Some(cred), None),
-            (None, Some(cred)),
-            (Some(cred), Some(cred)),
-        ] {
-            assert_eq!(fold(bearer, header), Verdict::Reject, "{cred:?}");
-        }
+        assert_eq!(fold(Some(cred)), Verdict::Reject, "{cred:?}");
     }
-    assert_eq!(fold(Some("wrong"), Some("a.b.c")), Verdict::Reject);
-    assert_eq!(fold(Some("a.b.c"), Some("wrong")), Verdict::Reject);
 }
 
 #[test]
@@ -117,28 +99,6 @@ fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
 }
 
 #[test]
-fn a_blank_or_non_text_admin_header_is_absent() {
-    assert_eq!(header_line(b""), Line::NoToken);
-    for value in ["t\u{f6}k\u{e9}n".as_bytes(), b"tok\x01en", b"\xff"] {
-        assert_eq!(header_line(value), Line::NotText, "{value:?}");
-    }
-    assert_eq!(header_line(b"the-token"), Line::Token("the-token"));
-    assert_eq!(header_line(b"a b\tc"), Line::Token("a b\tc"));
-}
-
-/// A padded admin header is a different credential: compared verbatim, so rejected.
-#[test]
-fn a_padded_admin_header_is_compared_verbatim_and_rejected() {
-    for value in [" secret", "secret ", "\tsecret\t"] {
-        let Line::Token(token) = header_line(value.as_bytes()) else {
-            panic!("{value:?} is a token line");
-        };
-        assert_eq!(token, value);
-        assert_eq!(fold(None, Some(token)), Verdict::Reject, "{value:?}");
-    }
-}
-
-#[test]
 fn header_text_range_edges() {
     assert_eq!(header_text(&[0x1f]), None);
     assert_eq!(header_text(&[0x20]), Some(" "));
@@ -148,59 +108,43 @@ fn header_text_range_edges() {
     assert_eq!(header_text(&[b'a', 0x7f, b'b']), None);
 }
 
-/// Once a credential is presented, both carriers are hashed and compared with no short circuit (an
-/// absent one against the placeholder), and every presented copy of a carrier is compared: the
-/// count of compares depends only on how many lines were presented, never on which one matched.
+/// Every presented copy of the Bearer is compared, with no short circuit: the count of compares
+/// depends only on how many lines were presented, never on which one matched.
 #[test]
-fn every_carrier_and_every_copy_is_compared_with_no_short_circuit() {
-    let none: &[&str] = &[];
-    for (bearers, headers, compares) in [
-        (&["secret"][..], none, 2),
-        (none, &["secret"][..], 2),
-        (&["wrong"][..], none, 2),
-        (&["secret"][..], &["secret"][..], 2),
-        (&["secret"][..], &["wrong"][..], 2),
-        (&["wrong"][..], &["secret"][..], 2),
-        (&["secret", "wrong"][..], none, 3),
-        (&["wrong", "secret"][..], &["secret"][..], 3),
-        (&["secret", "secret"][..], &["wrong", "wrong"][..], 4),
-        (none, none, 0),
+fn every_copy_is_compared_with_no_short_circuit() {
+    for (bearers, compares) in [
+        (&["secret"][..], 1),
+        (&["wrong"][..], 1),
+        (&["secret", "wrong"][..], 2),
+        (&["wrong", "secret"][..], 2),
+        (&["wrong", "secret", "secret"][..], 3),
+        (&[][..], 0),
     ] {
         let count = std::cell::Cell::new(0);
-        let _ = judge(&[0; 32], bearers, headers, |token, configured| {
+        let _ = judge(&[0; 32], bearers, |token, configured| {
             count.set(count.get() + 1);
             is_secret(token, configured)
         });
-        assert_eq!(
-            count.get(),
-            compares,
-            "compares for ({bearers:?}, {headers:?})"
-        );
+        assert_eq!(count.get(), compares, "compares for {bearers:?}");
     }
 }
 
-/// A carrier presented on more than one line matches only if every copy does: a wrong copy is a
-/// presented wrong credential, whichever copy comes first. The other carrier still identifies on its
-/// own, as a single wrong line beside a right one does.
+/// The Bearer presented on more than one line matches only if every copy does: a wrong copy is a
+/// presented wrong credential, whichever copy comes first.
 #[test]
-fn a_carrier_on_several_lines_matches_only_if_every_copy_does() {
-    let none: &[&str] = &[];
-    for (bearers, headers, identifies) in [
-        (&["secret", "secret"][..], none, true),
-        (&["secret", "wrong"][..], none, false),
-        (&["wrong", "secret"][..], none, false),
-        (none, &["secret", "wrong"][..], false),
-        (none, &["wrong", "secret"][..], false),
-        (&["secret"][..], &["secret", "wrong"][..], true),
-        (&["wrong", "secret"][..], &["secret"][..], true),
+fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
+    for (bearers, identifies) in [
+        (&["secret", "secret"][..], true),
+        (&["secret", "wrong"][..], false),
+        (&["wrong", "secret"][..], false),
     ] {
-        let verdict = judge(&[0; 32], bearers, headers, is_secret);
+        let verdict = judge(&[0; 32], bearers, is_secret);
         let expected = if identifies {
             Verdict::Identity
         } else {
             Verdict::Reject
         };
-        assert_eq!(verdict, expected, "({bearers:?}, {headers:?})");
+        assert_eq!(verdict, expected, "{bearers:?}");
     }
 }
 

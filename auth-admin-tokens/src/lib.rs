@@ -4,16 +4,14 @@
 //! The built-in `admin-tokens` ADMIN auth PLUGIN (MIN-3, `kind: auth`).
 //!
 //! A module for the `admin_auth:` chain (the parallel chain gating `/admin/v1/*`): the single
-//! operator admin token, presented as `Authorization: Bearer` or `X-Admin-Token`. Architecturally a
-//! peer of any external admin module (AD/OIDC); this one is credential-compare only. An admin
-//! credential legitimately arrives on two carriers, and the constant-time both-carriers fold lives
-//! INSIDE the module: selecting a carrier before the compare would reintroduce the timing observable
-//! the fold kills.
+//! operator admin token, presented as `Authorization: Bearer` (the only admin scheme, busbar#314;
+//! ADMIN-API 1.6 §8.1: the 1.5 `X-Admin-Token` carrier is removed). Architecturally a peer of any
+//! external admin module (AD/OIDC); this one is credential-compare only.
 //!
 //! ## One plugin, one `verify`
 //!
 //! [`AdminTokens`] implements the SDK's `Auth` kind trait (`verify` only: pure compute, no Need) and
-//! `Open`. It declares both credential lines with `D_CRED_HEADER` (core strips them upstream whatever
+//! `Open`. It declares its credential line with `D_CRED_HEADER` (core strips it upstream whatever
 //! the verdict, so the plugin names no strip of its own), declares `FB_OPERATOR` (the operator
 //! credential), and answers `ID_SUBJECT` `admin` with `F_CACHE_S` 0 (a compare against a value the
 //! operator can rotate is never worth caching). Core owns the verdict cache, the redaction and every
@@ -58,9 +56,6 @@ mod credential_custody;
 /// carries FULL admin scope by definition (it is the root credential the deployment was born with);
 /// group-mapped external principals get their scope from `group_map:` instead.
 pub(crate) const ADMIN_TOKENS_PRINCIPAL_ID: &str = "admin";
-
-/// The second carrier the operator token may arrive on (lower-case); the first is the Bearer.
-pub(crate) const ADMIN_TOKEN_HEADER: &str = "x-admin-token";
 
 /// The line the Bearer arrives on (lower-case), as `Bearer <token>`.
 pub(crate) const AUTHORIZATION_HEADER: &str = "authorization";
@@ -128,17 +123,6 @@ fn bearer_line(value: &[u8]) -> Line<'_> {
     }
 }
 
-/// The token off one `X-Admin-Token` line, verbatim (as 1.5.5 compared it: a padded value is a
-/// different credential). A value that is not header text, or is empty, is read as absent, never a
-/// presented wrong credential.
-fn header_line(value: &[u8]) -> Line<'_> {
-    match header_text(value) {
-        None => Line::NotText,
-        Some("") => Line::NoToken,
-        Some(text) => Line::Token(text),
-    }
-}
-
 /// What the fold decides.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
@@ -150,32 +134,32 @@ enum Verdict {
     Reject,
 }
 
-/// Judge every presented line of each carrier (`bearers` off the `authorization` lines, `headers`
-/// off the `x-admin-token` lines) against the configured admin token digest, comparing each with
-/// `matches` ([`token_matches`]; the parameter is the seam that lets a test count the compares).
+/// Judge every presented Bearer (`bearers`, off the `authorization` lines) against the configured
+/// admin token digest, comparing each with `matches` ([`token_matches`]; the parameter is the seam
+/// that lets a test count the compares).
 ///
-/// Timing stance: once any credential is presented, BOTH carriers are hashed and compared
-/// unconditionally (an absent one against a fixed placeholder whose result is discarded) and the
-/// results fold with bitwise-OR, so "Bearer matched", "Bearer missed, header matched" and "only one
-/// carrier presented" are indistinguishable. Candidates are SHA-256-hashed before the constant-time
-/// compare, so it runs over fixed-length digests and reveals neither the configured token's length
-/// nor a partial match.
+/// Timing stance: every presented copy is compared, with no short circuit, and the results fold with
+/// bitwise-AND, so the count of compares depends only on how many lines were presented, never on
+/// which one matched. Candidates are SHA-256-hashed before the constant-time compare, so it runs
+/// over fixed-length digests and reveals neither the configured token's length nor a partial match.
 ///
-/// No credential presented is `Pass`. A credential presented and not matching is a wrong credential,
-/// whatever its shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not
-/// passed on to the next `admin_auth:` module.
+/// No credential presented is `Pass`. The Bearer presented on more than one line matches only if
+/// every copy does. A credential presented and not matching is a wrong credential, whatever its
+/// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
+/// the next `admin_auth:` module.
 fn judge(
     configured: &Sha256,
     bearers: &[&str],
-    headers: &[&str],
     matches: impl Fn(&str, &Sha256) -> bool,
 ) -> Verdict {
-    if bearers.is_empty() && headers.is_empty() {
+    if bearers.is_empty() {
         return Verdict::Pass;
     }
-    let bearer_match = carrier_matches(bearers, configured, &matches);
-    let header_match = carrier_matches(headers, configured, &matches);
-    if std::hint::black_box(bearer_match | header_match) != 0 {
+    let mut every = 1u8;
+    for &token in bearers {
+        every &= std::hint::black_box(u8::from(matches(token, configured)));
+    }
+    if std::hint::black_box(every) != 0 {
         return Verdict::Identity;
     }
     Verdict::Reject
@@ -188,31 +172,6 @@ fn token_matches(h: &Host, token: &str, configured: &Sha256) -> bool {
         Ok(digest) => digest.ct_eq(configured),
         Err(_) => false,
     }
-}
-
-/// What an absent carrier is compared as, so a request presenting one carrier costs what one
-/// presenting both does. Its result is discarded: an absent carrier never matches.
-const ABSENT_PLACEHOLDER: &str = "";
-
-/// One carrier's fold: `1` when at least one line of it was presented and EVERY presented line
-/// matches (a carrier presented twice, once wrong, is a wrong credential), else `0`. Every copy is
-/// compared, with no short circuit; an absent carrier is compared once as [`ABSENT_PLACEHOLDER`].
-fn carrier_matches(
-    copies: &[&str],
-    configured: &Sha256,
-    matches: &impl Fn(&str, &Sha256) -> bool,
-) -> u8 {
-    let presented = !copies.is_empty();
-    let compared: &[&str] = if presented {
-        copies
-    } else {
-        &[ABSENT_PLACEHOLDER]
-    };
-    let mut every = 1u8;
-    for &token in compared {
-        every &= std::hint::black_box(u8::from(matches(token, configured)));
-    }
-    u8::from(presented) & every
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
@@ -394,34 +353,25 @@ impl Open for AdminTokens {
             .facts(auth::FB_OPERATOR)
             .schema(SETTINGS_SCHEMA)
             .ref_path("/token")
-            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER)
-            .item_text(auth::tag::D_CRED_HEADER, ADMIN_TOKEN_HEADER);
+            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER);
     }
 }
 
 impl Auth for AdminTokens {
-    /// Every presented `authorization` line (for its Bearer) and `X-Admin-Token` line is put to the
-    /// fold in one call, so the fold is the module's own: a carrier sent on more than one line
-    /// matches only if every copy does. Both lines are declared `D_CRED_HEADER`, so core strips them
-    /// upstream whatever the verdict.
+    /// Every presented `authorization` line (for its Bearer) is put to the fold in one call, so the
+    /// fold is the module's own: a Bearer sent on more than one line matches only if every copy
+    /// does. The line is declared `D_CRED_HEADER`, so core strips it upstream whatever the verdict.
+    /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
     fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
         let mut bearers = Copies::new();
-        let mut headers = Copies::new();
         for pair in req.headers.get() {
-            let name = pair.name.get();
-            let value = pair.value.get();
-            if name.eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
-                bearers.extend(note(h, AUTHORIZATION_HEADER, bearer_line(value)));
-            } else if name.eq_ignore_ascii_case(ADMIN_TOKEN_HEADER) {
-                headers.extend(note(h, ADMIN_TOKEN_HEADER, header_line(value)));
+            if pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
+                bearers.extend(note(h, AUTHORIZATION_HEADER, bearer_line(pair.value.get())));
             }
         }
-        let verdict = judge(
-            &self.digest,
-            bearers.as_slice(),
-            headers.as_slice(),
-            |token, configured| token_matches(h, token, configured),
-        );
+        let verdict = judge(&self.digest, bearers.as_slice(), |token, configured| {
+            token_matches(h, token, configured)
+        });
         match verdict {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
@@ -461,9 +411,9 @@ fn note<'a>(h: &Host, line: &str, parsed: Line<'a>) -> Option<&'a str> {
     }
 }
 
-/// The presented copies of one carrier, in order: inline for the usual one or two lines, spilled to
-/// the heap only for a request repeating a carrier more often, so the common verify collects its
-/// carriers without allocating.
+/// The presented Bearer copies, in order: inline for the usual one or two lines, spilled to the heap
+/// only for a request repeating the line more often, so the common verify collects them without
+/// allocating.
 struct Copies<'a> {
     /// The first [`Copies::INLINE`] copies, while nothing has spilled.
     inline: [&'a str; Copies::INLINE],

@@ -54,29 +54,28 @@ one) replaces the digest held, with no re-open: the new token is accepted and th
 A `refresh` whose settings are not the digest object is refused (never echoing the value) and logged, and
 the held digest stands.
 
-**Carriers.** The token is read off either of two lines: `Authorization: Bearer <token>` (scheme
-matched case-insensitively) or `X-Admin-Token: <token>`. The Bearer scheme is followed by one or
-more ASCII spaces, as RFC 6750 §2.1 specifies: `Bearer <token>` and `Bearer  <token>` present the
-same token. Only that separator run is consumed; subsequent token bytes are preserved. A leading
-space leaves no scheme and a tab is no separator. An `X-Admin-Token` value is the token exactly as
-sent, spaces and tabs included. Trailing whitespace or whitespace within a token remains part of
-the credential. This corrects 1.5.5's first-single-space Bearer parser in 1.6.0. A line that is not header text (visible
-ASCII, space or tab), a Bearer with no token, or an empty `X-Admin-Token` is read as absent and
-logged at info (never the value); another scheme is a silent absence. Every line of a carrier that
-a request repeats is read: a carrier matches only if every one of its presented lines does.
+**Carrier.** The token is read off one line only: `Authorization: Bearer <token>` (scheme matched
+case-insensitively). Bearer is the only admin scheme in 1.6.0: the 1.5 `X-Admin-Token` header is
+not a carrier and is ignored (it presents nothing, right or wrong). The Bearer scheme is followed by
+one or more ASCII spaces, as RFC 6750 §2.1 specifies: `Bearer <token>` and `Bearer  <token>` present
+the same token. Only that separator run is consumed; subsequent token bytes are preserved. A leading
+space leaves no scheme and a tab is no separator. Trailing whitespace or whitespace within a token
+remains part of the credential. This corrects 1.5.5's first-single-space Bearer parser in 1.6.0. A
+line that is not header text (visible ASCII, space or tab) or a Bearer with no token is read as
+absent and logged at info (never the value); another scheme is a silent absence. Every
+`Authorization` line a request repeats is read: the Bearer matches only if every presented copy
+does.
 
-**Verdicts.** Once any credential is presented, both carriers are compared (constant time, over
-SHA-256 digests of the candidates; an absent carrier against a fixed placeholder), so the timing
-does not reveal which carrier matched, and a request presenting one carrier runs as many compares
-as one presenting both. Each further copy of a repeated line adds one compare.
-- A carrier matching the digest: identity `admin` (the operator credential, full admin scope).
+**Verdicts.** Every presented copy is compared (constant time, over SHA-256 digests of the
+candidates), with no short circuit, so the timing does not reveal which copy matched.
+- A Bearer matching the digest: identity `admin` (the operator credential, full admin scope).
 - A credential presented and not matching, whatever its shape (a dotted, JWS-like token is not
-  special): `Reject`, terminal in the admin chain. A line read as absent (see Carriers) presents no
+  special): `Reject`, terminal in the admin chain. A line read as absent (see Carrier) presents no
   credential.
 - No credential presented: `Pass` (the chain denies if every module passes).
 
-**Strips.** Whatever the verdict, both the `authorization` and `x-admin-token` lines are named for
-the transport to strip: they are this module's credential lines.
+**Strips.** Whatever the verdict, the `authorization` line is named for the transport to strip: it
+is this module's credential line.
 
 ## Build
 
