@@ -15,23 +15,26 @@ const SECRET: &str = "migration-literal-token-canary";
 
 #[test]
 fn the_bare_digest_string_is_an_older_shape_and_is_normalized() {
-    let want = Older::Digest(digest_bytes(DIGEST));
+    let want = digest_bytes(DIGEST);
     for text in [
         format!("\"{DIGEST}\""),
         format!("\"{}\"", DIGEST.to_ascii_uppercase()),
         format!("\" \\t{}\\n\"", DIGEST.to_ascii_uppercase()),
     ] {
-        assert_eq!(classify(text.as_bytes()).unwrap(), want, "{text}");
+        let Older::Digest(actual) = classify(text.as_bytes()).unwrap() else {
+            panic!("expected a digest");
+        };
+        assert_eq!(actual, want, "{text}");
     }
 }
 
 #[test]
 fn a_literal_1_5_token_is_classified_and_never_shown() {
     let doc = format!("{{\"token\":\"{SECRET}\"}}");
-    assert_eq!(
-        classify(doc.as_bytes()).unwrap(),
-        Older::Literal(SECRET.to_owned())
-    );
+    let Older::Literal(literal) = classify(doc.as_bytes()).unwrap() else {
+        panic!("expected a literal");
+    };
+    assert_eq!(literal.as_slice(), SECRET.as_bytes());
     // A refusal never echoes the token.
     let refusal = classify(b"{\"token\":\"\"}").unwrap_err();
     assert!(!refusal.text().contains(SECRET));
@@ -53,7 +56,10 @@ fn a_1_5_token_reference_that_did_not_resolve_is_a_reference() {
         r#"{"token":{"env":"BUSBAR_ADMIN_TOKEN"}}"#,
         r#"{"token":{"file":"/run/secrets/admin"}}"#,
     ] {
-        assert_eq!(classify(doc.as_bytes()).unwrap(), Older::Reference, "{doc}");
+        assert!(
+            matches!(classify(doc.as_bytes()).unwrap(), Older::Reference),
+            "{doc}"
+        );
     }
 }
 

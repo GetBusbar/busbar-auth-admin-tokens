@@ -51,6 +51,9 @@ mod settings_schema_tests;
 #[path = "tests/migrate_tests.rs"]
 mod migrate_tests;
 
+#[cfg(test)]
+mod credential_custody;
+
 /// The fixed principal id the operator admin token identifies as. The built-in operator credential
 /// carries FULL admin scope by definition (it is the root credential the deployment was born with);
 /// group-mapped external principals get their scope from `group_map:` instead.

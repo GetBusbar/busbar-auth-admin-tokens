@@ -23,8 +23,13 @@ busbar-plugin-abi = { workspace = true }
 # The settings migration reads an older settings document (a bare string, a 1.5 `token` object); the
 # runtime settings reader is hand-written and takes no JSON crate. sonic-rs is the sanctioned parser.
 sonic-rs = { workspace = true }
+serde = { workspace = true }
 
 [dev-dependencies]
+busbar-plugin-test = { workspace = true }
 # Dev-only: the schema test validates the embedded schema against representative documents.
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tikv-jemallocator = { workspace = true }

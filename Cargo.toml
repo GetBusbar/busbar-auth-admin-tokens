@@ -60,8 +60,8 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "d3c17a5c5215bdefc909a3a211a0b72f96704e93" }
-busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "d3c17a5c5215bdefc909a3a211a0b72f96704e93" }
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar", rev = "654ed21dfa3c29e40601c05d3f486bb72642532e" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar", rev = "654ed21dfa3c29e40601c05d3f486bb72642532e" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -166,7 +166,7 @@ ulid = "1"
 # in serde-saphyr and granit-parser. A [patch] is effective only at the consuming workspace root, so
 # every workspace linking busbar-contract carries core's two YAML rows (busbar Cargo.toml [patch.crates-io]).
 [patch.crates-io]
-# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar dde67baae1753d8cf5a438273ccfc387bb430ffa Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 6e5c4b69ec88a78a0793db143342f24be992a109 Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
 # Dependency patches are effective only at the consuming workspace root.
 aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
 jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
@@ -179,11 +179,11 @@ serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "a94
 granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "d31e9292a0be49de7d3a85ee07555bb9d0afce20" }
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
-sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "10b80cdcbfb07c0edc6535df28f7b248dc4f5223" }
+sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # Canonical JSON: olpc-cjson 0.1.4 with serde_json optional and a sonic-rs Formatter, offered upstream
 # (awslabs/tough). busbar's workspace row turns its default (serde_json) off and takes the sonic-rs formatter.
 olpc-cjson = { git = "https://github.com/MattJackson/olpc-cjson", rev = "0a96a65b1122a2bbb93fd36cae3b36dd2b045c7e" }
 # END RENDERED by `busbar-release plugin heal`
 # core's busbar-crypto names its backend by the github URL at its own rev; resolve it to the pinned core tree.
 [patch."https://github.com/GetBusbar/busbar"]
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "d3c17a5c5215bdefc909a3a211a0b72f96704e93", version = "=1.6.0" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar.git", rev = "654ed21dfa3c29e40601c05d3f486bb72642532e", version = "=1.6.0" }
