@@ -18,11 +18,14 @@
 
 use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_abi::secure::SecureVec;
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use sonic_rs::{BorrowedRaw, JsonType};
 
 use crate::{
-    config_refusal, digest_bytes, digest_hex, is_digest, Settings, Sha256, EMPTY_TOKEN_SHA256,
-    SETTINGS_SHAPE,
+    config_refusal, digest_bytes, digest_hex, nibble, Settings, Sha256, DIGEST_HEX_LEN,
+    EMPTY_TOKEN_SHA256, SETTINGS_SHAPE,
 };
 
 /// The refusal of a `token` that is an unresolved secret reference: `open` receives it resolved, so
@@ -41,14 +44,82 @@ pub(crate) const BARE_NOT_A_DIGEST: &str = "settings: a bare string must be the 
                                \"<digest>\"} (the value is not echoed)";
 
 /// An earlier settings shape, read and not yet hashed.
-#[derive(PartialEq, Eq)]
 pub(crate) enum Older {
     /// The bare digest string, already normalized to its lower-case digest.
     Digest(Sha256),
     /// A 1.5 `token`: the literal (or resolved) token, to be hashed.
-    Literal(String),
+    Literal(SecureVec),
     /// A 1.5 `token` that is still a reference object.
     Reference,
+}
+
+// Shape projection only: the shared native gate has already validated the whole document,
+// including every unselected member's numeric/depth/Unicode semantics. Count actual members
+// and retain the first decoded-key match, including a first null or wrong-shaped value.
+enum EarlierShape<'a> {
+    Bare(&'a str),
+    Object {
+        members: usize,
+        token: Option<BorrowedRaw<'a>>,
+    },
+    Other,
+}
+
+impl<'de> Deserialize<'de> for EarlierShape<'de> {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct ShapeVisitor;
+        impl<'de> Visitor<'de> for ShapeVisitor {
+            type Value = EarlierShape<'de>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("earlier admin token settings")
+            }
+
+            fn visit_borrowed_str<E: de::Error>(self, text: &'de str) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Bare(text))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut members = 0;
+                let mut token = None;
+                while let Some(key) = map.next_key::<&str>()? {
+                    members += 1;
+                    if key == "token" && token.is_none() {
+                        token = Some(map.next_value::<BorrowedRaw<'de>>()?);
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+                Ok(EarlierShape::Object { members, token })
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(EarlierShape::Other)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Other)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Other)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Other)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Other)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(EarlierShape::Other)
+            }
+        }
+        decoder.deserialize_any(ShapeVisitor)
+    }
 }
 
 impl std::fmt::Debug for Older {
@@ -66,28 +137,50 @@ impl std::fmt::Debug for Older {
 /// # Errors
 /// `R_CONFIG` (never echoing the value) for settings in no shape this plugin knows.
 pub(crate) fn classify(settings: &[u8]) -> Result<Older, Fail> {
-    let value: Value =
-        sonic_rs::from_slice(settings).map_err(|_| config_refusal(SETTINGS_SHAPE))?;
-    if let Some(text) = value.as_str() {
-        let digest = text.trim().to_ascii_lowercase();
-        return if is_digest(&digest) && digest != EMPTY_TOKEN_SHA256 {
-            Ok(Older::Digest(digest_bytes(&digest)))
-        } else {
-            Err(config_refusal(BARE_NOT_A_DIGEST))
-        };
+    // Preserve the native parser's size refusal before allocating its guarded scratch.
+    if settings.len() > u32::MAX as usize {
+        return Err(config_refusal(SETTINGS_SHAPE));
     }
-    let Some(members) = value.as_object() else {
-        return Err(config_refusal(SETTINGS_SHAPE));
+    let mut decoded = SecureVec::zeroed(settings.len());
+    let shape: EarlierShape<'_> = sonic_rs::from_slice_borrowed_native(settings, &mut decoded)
+        .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
+    let token = match shape {
+        EarlierShape::Bare(text) => {
+            let text = text.trim();
+            if text.len() != DIGEST_HEX_LEN || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(config_refusal(BARE_NOT_A_DIGEST));
+            }
+            let mut digest = [0; 32];
+            for (byte, pair) in digest.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+                *byte = (nibble(pair[0].to_ascii_lowercase()) << 4)
+                    | nibble(pair[1].to_ascii_lowercase());
+            }
+            return if digest == digest_bytes(EMPTY_TOKEN_SHA256) {
+                Err(config_refusal(BARE_NOT_A_DIGEST))
+            } else {
+                Ok(Older::Digest(digest))
+            };
+        }
+        EarlierShape::Object {
+            members: 1,
+            token: Some(token),
+        } => token,
+        _ => return Err(config_refusal(SETTINGS_SHAPE)),
     };
-    let (1, Some(token)) = (members.len(), value.get("token")) else {
-        return Err(config_refusal(SETTINGS_SHAPE));
-    };
-    if token.is_object() {
+    if token.kind() == JsonType::Object {
         return Ok(Older::Reference);
     }
-    match token.as_str() {
-        Some(literal) if !literal.is_empty() => Ok(Older::Literal(literal.to_owned())),
-        _ => Err(config_refusal(TOKEN_EMPTY)),
+    if token.kind() != JsonType::String {
+        return Err(config_refusal(TOKEN_EMPTY));
+    }
+    let raw = token.as_json().as_bytes();
+    let mut selected = SecureVec::zeroed(raw.len());
+    let literal: &str = sonic_rs::from_slice_borrowed(raw, &mut selected)
+        .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
+    if literal.is_empty() {
+        Err(config_refusal(TOKEN_EMPTY))
+    } else {
+        Ok(Older::Literal(SecureVec::from(literal.as_bytes())))
     }
 }
 
@@ -104,7 +197,7 @@ pub(crate) fn convert(h: &Host, settings: &[u8], opening: bool) -> Result<Settin
         ),
         Older::Literal(token) => {
             let hashed = h
-                .digest(Hash::Sha256, token.as_bytes())
+                .digest(Hash::Sha256, token.as_slice())
                 .map_err(Fail::from)?;
             let mut digest = [0u8; 32];
             digest.copy_from_slice(hashed.as_slice());

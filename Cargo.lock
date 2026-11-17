@@ -225,6 +225,7 @@ dependencies = [
  "busbar-plugin-abi",
  "busbar-plugin-test",
  "jsonschema",
+ "serde",
  "serde_json",
  "sonic-rs",
  "tikv-jemallocator",
