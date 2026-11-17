@@ -5,7 +5,7 @@ version = "1.6.0"
 publish.workspace = true  # linked into busbar at a pinned rev, or shipped as a signed tarball; never to crates.io
 edition.workspace = true
 rust-version.workspace = true
-description = "The built-in `admin-tokens` admin-auth plugin for busbar: the single operator admin token, compared in constant time across both carriers."
+description = "The built-in `admin-tokens` admin-auth plugin for busbar: the single operator admin token, presented as an Authorization Bearer and compared in constant time."
 license.workspace = true
 
 [lints]
