@@ -25,6 +25,10 @@ busbar-plugin-abi = { workspace = true }
 sonic-rs = { workspace = true }
 
 [dev-dependencies]
+busbar-plugin-test = { workspace = true }
 # Dev-only: the schema test validates the embedded schema against representative documents.
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
