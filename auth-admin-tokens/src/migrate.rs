@@ -195,6 +195,14 @@ pub(crate) fn convert(h: &Host, settings: &[u8], opening: bool) -> Result<Settin
             digest,
             "settings: the bare digest string is now the object {\"sha256\": \"<digest>\"}",
         ),
+        // A config-only CHECK may call no host service but the deployment id (busbar 694764d34e,
+        // acb72dd8e2): `classify` has judged the literal's form, and `open` replaces it by its digest.
+        Older::Literal(_) if !opening => {
+            return Ok(Settings {
+                digest: [0; 32],
+                canonical: None,
+            })
+        }
         Older::Literal(token) => {
             let hashed = h
                 .digest(Hash::Sha256, token.as_slice())
