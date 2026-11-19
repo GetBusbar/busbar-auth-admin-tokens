@@ -18,12 +18,12 @@ fn settings_of(d: &str) -> String {
 
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
 /// ([`token_matches`]) needs a host's digest and runs in the suite.
-fn is_secret(token: &str, _configured: &Sha256) -> bool {
+fn is_secret(token: &str) -> bool {
     token == "secret"
 }
 /// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
-    judge(&[0; 32], bearer.as_slice(), is_secret)
+    judge(bearer.into_iter(), is_secret)
 }
 
 #[test]
@@ -57,30 +57,30 @@ fn non_matching_credentials_of_any_shape_never_identify() {
 
 #[test]
 fn the_bearer_is_read_off_the_authorization_line() {
-    assert_eq!(bearer_line(b"Bearer abc123"), Line::Token("abc123"));
-    assert_eq!(bearer_line(b"bEaReR abc123"), Line::Token("abc123"));
-    assert_eq!(bearer_line(b"Basic abc123"), Line::Other);
-    assert_eq!(bearer_line(b"Bearer "), Line::NoToken);
-    assert_eq!(bearer_line(b"Bearer"), Line::NoToken);
-    assert_eq!(bearer_line(b""), Line::Other);
-    assert_eq!(bearer_line(b"Bearer \xff"), Line::NotText);
+    assert_eq!(bearer_line(b"Bearer abc123"), Ok(Some("abc123")));
+    assert_eq!(bearer_line(b"bEaReR abc123"), Ok(Some("abc123")));
+    assert_eq!(bearer_line(b"Basic abc123"), Ok(None));
+    assert_eq!(bearer_line(b"Bearer "), Err(NO_TOKEN));
+    assert_eq!(bearer_line(b"Bearer"), Err(NO_TOKEN));
+    assert_eq!(bearer_line(b""), Ok(None));
+    assert_eq!(bearer_line(b"Bearer \xff"), Err(NOT_TEXT));
 }
 
 /// Bearer consumes the RFC 6750 ASCII-space separator run, not arbitrary token whitespace.
 #[test]
 fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
     for value in ["Bearer secret", "Bearer  secret", "bEaReR    secret"] {
-        assert_eq!(bearer_line(value.as_bytes()), Line::Token("secret"));
+        assert_eq!(bearer_line(value.as_bytes()), Ok(Some("secret")));
     }
     for value in ["Bearer ", "Bearer    "] {
-        assert_eq!(bearer_line(value.as_bytes()), Line::NoToken, "{value:?}");
+        assert_eq!(bearer_line(value.as_bytes()), Err(NO_TOKEN), "{value:?}");
     }
     for value in ["Bearer\tsecret", " Bearer secret"] {
-        assert_eq!(bearer_line(value.as_bytes()), Line::Other, "{value:?}");
+        assert_eq!(bearer_line(value.as_bytes()), Ok(None), "{value:?}");
     }
     for token in ["a b", "secret ", "\tsecret", "secret\t"] {
         let value = format!("Bearer  {token}");
-        assert_eq!(bearer_line(value.as_bytes()), Line::Token(token));
+        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(token)));
     }
 }
 
@@ -92,10 +92,10 @@ fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
         b"Bearer tok\x01en",
         b"Bearer tok\x7fen",
     ] {
-        assert_eq!(bearer_line(value), Line::NotText, "{value:?}");
+        assert_eq!(bearer_line(value), Err(NOT_TEXT), "{value:?}");
     }
-    assert_eq!(bearer_line(b"Bearer tok\ten"), Line::Token("tok\ten"));
-    assert_eq!(bearer_line(b"bearer the-token"), Line::Token("the-token"));
+    assert_eq!(bearer_line(b"Bearer tok\ten"), Ok(Some("tok\ten")));
+    assert_eq!(bearer_line(b"bearer the-token"), Ok(Some("the-token")));
 }
 
 #[test]
@@ -121,9 +121,9 @@ fn every_copy_is_compared_with_no_short_circuit() {
         (&[][..], 0),
     ] {
         let count = std::cell::Cell::new(0);
-        let _ = judge(&[0; 32], bearers, |token, configured| {
+        let _ = judge(bearers.iter().copied(), |token| {
             count.set(count.get() + 1);
-            is_secret(token, configured)
+            is_secret(token)
         });
         assert_eq!(count.get(), compares, "compares for {bearers:?}");
     }
@@ -138,30 +138,13 @@ fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
         (&["secret", "wrong"][..], false),
         (&["wrong", "secret"][..], false),
     ] {
-        let verdict = judge(&[0; 32], bearers, is_secret);
+        let verdict = judge(bearers.iter().copied(), is_secret);
         let expected = if identifies {
             Verdict::Identity
         } else {
             Verdict::Reject
         };
         assert_eq!(verdict, expected, "{bearers:?}");
-    }
-}
-
-/// A carrier's copies are held in the order presented, inline for the first two and spilled past
-/// them, with an absent line never held.
-#[test]
-fn copies_keep_every_presented_line_in_order_inline_then_spilled() {
-    let all = ["a", "b", "c", "d", "e", "f"];
-    for n in 0..=all.len() {
-        let mut copies = Copies::new();
-        copies.extend(None);
-        for &line in &all[..n] {
-            copies.extend(Some(line));
-            copies.extend(None);
-        }
-        assert_eq!(copies.as_slice(), &all[..n]);
-        assert_eq!(copies.spilled.is_empty(), n <= Copies::INLINE, "{n}");
     }
 }
 

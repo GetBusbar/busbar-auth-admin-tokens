@@ -82,44 +82,26 @@ fn header_text(value: &[u8]) -> Option<&str> {
     std::str::from_utf8(value).ok()
 }
 
-/// The token of an `Authorization` value already known to be header text, in the Bearer scheme:
-/// the scheme matched case-insensitively, the token non-empty. The Bearer scheme's separator
-/// is one or more ASCII spaces (RFC 6750 §2.1); consume that run, preserving all subsequent token
-/// bytes. A tab is not a scheme separator, and a leading space leaves the scheme empty.
-fn bearer_of_text(text: &str) -> Option<&str> {
-    let (scheme, token) = text.split_once(' ')?;
-    let token = token.trim_start_matches(' ');
-    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
-}
+/// The log line for an `authorization` value that is not header text (never the value).
+const NOT_TEXT: &str = "admin token line authorization is not header text and is read as absent";
 
-/// What one presented credential line comes to.
-#[derive(Debug, PartialEq, Eq)]
-enum Line<'a> {
-    /// The credential this line carries.
-    Token(&'a str),
-    /// A line this plugin does not read (another scheme): silently absent.
-    Other,
-    /// A value that is not header text: read as absent, and logged (never the value).
-    NotText,
-    /// A line that is present and carries no token: read as absent, and logged.
-    NoToken,
-}
+/// The log line for a Bearer that carries no token.
+const NO_TOKEN: &str = "admin token line authorization carries no token and is read as absent";
 
-/// The Bearer off one `authorization` line. Another scheme is a silent absence.
-fn bearer_line(value: &[u8]) -> Line<'_> {
-    let Some(text) = header_text(value) else {
-        return Line::NotText;
-    };
-    match bearer_of_text(text) {
-        Some(token) => Line::Token(token),
-        None => {
-            let scheme = text.split_once(' ').map_or(text, |(scheme, _)| scheme);
-            if scheme.eq_ignore_ascii_case("bearer") {
-                Line::NoToken
-            } else {
-                Line::Other
-            }
-        }
+/// The Bearer token off one `authorization` line: the scheme matched case-insensitively, then the
+/// scheme's separator, one or more ASCII spaces (RFC 6750 §2.1), consumed as a run; every token byte
+/// after it is preserved. A tab is not a separator, and a leading space leaves the scheme empty.
+/// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
+/// the log: a value that is not header text, or a Bearer with no token.
+fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
+    let text = header_text(value).ok_or(NOT_TEXT)?;
+    let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Ok(None);
+    }
+    match rest.trim_start_matches(' ') {
+        "" => Err(NO_TOKEN),
+        token => Ok(Some(token)),
     }
 }
 
@@ -134,9 +116,8 @@ enum Verdict {
     Reject,
 }
 
-/// Judge every presented Bearer (`bearers`, off the `authorization` lines) against the configured
-/// admin token digest, comparing each with `matches` ([`token_matches`]; the parameter is the seam
-/// that lets a test count the compares).
+/// Judge every presented Bearer (`bearers`, off the `authorization` lines), asking `matches`
+/// ([`token_matches`] against the configured digest) of each as it is read: nothing is collected.
 ///
 /// Timing stance: every presented copy is compared, with no short circuit, and the results fold with
 /// bitwise-AND, so the count of compares depends only on how many lines were presented, never on
@@ -147,31 +128,27 @@ enum Verdict {
 /// every copy does. A credential presented and not matching is a wrong credential, whatever its
 /// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
 /// the next `admin_auth:` module.
-fn judge(
-    configured: &Sha256,
-    bearers: &[&str],
-    matches: impl Fn(&str, &Sha256) -> bool,
-) -> Verdict {
-    if bearers.is_empty() {
-        return Verdict::Pass;
-    }
+fn judge<'a>(bearers: impl Iterator<Item = &'a str>, matches: impl Fn(&str) -> bool) -> Verdict {
+    let mut presented = false;
     let mut every = 1u8;
-    for &token in bearers {
-        every &= std::hint::black_box(u8::from(matches(token, configured)));
+    for token in bearers {
+        presented = true;
+        every &= std::hint::black_box(u8::from(matches(token)));
     }
-    if std::hint::black_box(every) != 0 {
-        return Verdict::Identity;
+    if !presented {
+        Verdict::Pass
+    } else if std::hint::black_box(every) != 0 {
+        Verdict::Identity
+    } else {
+        Verdict::Reject
     }
-    Verdict::Reject
 }
 
 /// Whether `token` is the configured admin token: its SHA-256 digest (through the host's crypto),
 /// compared with the configured digest in constant time. A host that cannot digest never matches.
 fn token_matches(h: &Host, token: &str, configured: &Sha256) -> bool {
-    match h.digest(Hash::Sha256, token.as_bytes()) {
-        Ok(digest) => digest.ct_eq(configured),
-        Err(_) => false,
-    }
+    h.digest(Hash::Sha256, token.as_bytes())
+        .is_ok_and(|digest| digest.ct_eq(configured))
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
@@ -363,16 +340,16 @@ impl Auth for AdminTokens {
     /// does. The line is declared `D_CRED_HEADER`, so core strips it upstream whatever the verdict.
     /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
     fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
-        let mut bearers = Copies::new();
-        for pair in req.headers.get() {
-            if pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
-                bearers.extend(note(h, AUTHORIZATION_HEADER, bearer_line(pair.value.get())));
-            }
-        }
-        let verdict = judge(&self.digest, bearers.as_slice(), |token, configured| {
-            token_matches(h, token, configured)
-        });
-        match verdict {
+        let lines = req.headers.get().iter();
+        let bearers = lines
+            .filter(|pair| pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER))
+            .filter_map(|pair| {
+                bearer_line(pair.value.get()).unwrap_or_else(|absent| {
+                    h.log(level::INFO, absent);
+                    None
+                })
+            });
+        match judge(bearers, |token| token_matches(h, token, &self.digest)) {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.
@@ -384,78 +361,6 @@ impl Auth for AdminTokens {
                 out.put_fact(auth::F_CACHE_S, 0)?;
                 Ok(())
             }
-        }
-    }
-}
-
-/// The token a line carries, if any; a line that is present but yields none says so in the log
-/// (the line's name, never its value).
-fn note<'a>(h: &Host, line: &str, parsed: Line<'a>) -> Option<&'a str> {
-    match parsed {
-        Line::Token(token) => Some(token),
-        Line::Other => None,
-        Line::NotText => {
-            h.log(
-                level::INFO,
-                &format!("admin token line {line} is not header text and is read as absent"),
-            );
-            None
-        }
-        Line::NoToken => {
-            h.log(
-                level::INFO,
-                &format!("admin token line {line} carries no token and is read as absent"),
-            );
-            None
-        }
-    }
-}
-
-/// The presented Bearer copies, in order: inline for the usual one or two lines, spilled to the heap
-/// only for a request repeating the line more often, so the common verify collects them without
-/// allocating.
-struct Copies<'a> {
-    /// The first [`Copies::INLINE`] copies, while nothing has spilled.
-    inline: [&'a str; Copies::INLINE],
-    /// How many of `inline` are filled.
-    len: usize,
-    /// Every copy, once more than [`Copies::INLINE`] were presented.
-    spilled: Vec<&'a str>,
-}
-
-impl<'a> Copies<'a> {
-    /// How many copies are held without allocating.
-    const INLINE: usize = 2;
-
-    const fn new() -> Self {
-        Self {
-            inline: [""; Self::INLINE],
-            len: 0,
-            spilled: Vec::new(),
-        }
-    }
-
-    /// Append `copy`, if any.
-    fn extend(&mut self, copy: Option<&'a str>) {
-        let Some(copy) = copy else { return };
-        if self.spilled.is_empty() && self.len < Self::INLINE {
-            self.inline[self.len] = copy;
-            self.len += 1;
-        } else {
-            if self.spilled.is_empty() {
-                self.spilled.reserve(Self::INLINE * 2);
-                self.spilled.extend_from_slice(&self.inline[..self.len]);
-            }
-            self.spilled.push(copy);
-        }
-    }
-
-    /// Every copy, in the order presented.
-    fn as_slice(&self) -> &[&'a str] {
-        if self.spilled.is_empty() {
-            &self.inline[..self.len]
-        } else {
-            &self.spilled
         }
     }
 }
