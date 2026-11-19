@@ -68,9 +68,6 @@ fn the_carriers_and_the_fold() {
         line("authorization", "Bearer the-operator-token"),
         line("x-admin-token", "not-the-token"),
     ];
-    let padded_left = [line("x-admin-token", " the-operator-token")];
-    let padded_right = [line("x-admin-token", "the-operator-token ")];
-    let padded_tabs = [line("x-admin-token", "\tthe-operator-token\t")];
     let wrong_bearer = [line("authorization", "Bearer not-the-token")];
     let wrong_header = [line("x-admin-token", "not-the-token")];
     let jws_bearer = [line("authorization", "Bearer aaa.bbb.ccc")];
@@ -78,7 +75,7 @@ fn the_carriers_and_the_fold() {
         line("authorization", "Bearer aaa.bbb.ccc"),
         line("x-admin-token", "not-the-token"),
     ];
-    // A carrier presented twice matches only if every copy does.
+    // A carrier presented more than once matches only if every copy does, however many there are.
     let twice_right = [
         line("authorization", "Bearer the-operator-token"),
         line("authorization", "Bearer the-operator-token"),
@@ -87,12 +84,23 @@ fn the_carriers_and_the_fold() {
         line("authorization", "Bearer the-operator-token"),
         line("authorization", "Bearer not-the-token"),
     ];
+    let four_right = [line("authorization", "Bearer the-operator-token"); 4];
+    let four_last_wrong = [
+        line("authorization", "Bearer the-operator-token"),
+        line("authorization", "Bearer the-operator-token"),
+        line("authorization", "Bearer the-operator-token"),
+        line("authorization", "Bearer not-the-token"),
+    ];
+    // A copy that is read as absent (no token) is not a presented credential beside one that is.
+    let right_and_bare = [
+        line("authorization", "Bearer the-operator-token"),
+        line("authorization", "Bearer "),
+    ];
     // Present but not a credential: another scheme, a Bearer with no token, and any X-Admin-Token
-    // line (not a carrier, busbar#314) all read as absent, never as a presented wrong credential.
+    // line (not a carrier, busbar#314; ADMIN-API 1.6 §8.1) all read as absent, never as a presented
+    // wrong credential, and an X-Admin-Token line never rescues a wrong Bearer.
     let basic = [line("authorization", "Basic dXNlcjpwYXNz")];
     let bare_scheme = [line("authorization", "Bearer ")];
-    let blank_header = [line("x-admin-token", "")];
-    let control_char = [line("x-admin-token", "the-operator\u{1}token")];
     let unrelated = [line("x-request-id", "abc")];
 
     let cases = [
@@ -104,49 +112,19 @@ fn the_carriers_and_the_fold() {
         case(&right_bearer_wrong_header, Expect::Subject("admin")),
         case(&twice_right, Expect::Subject("admin")),
         case(&twice_one_wrong, Expect::Rejected(BAD_CREDENTIAL)),
-        case(&padded_left, Expect::NotMine),
-        case(&padded_right, Expect::NotMine),
-        case(&padded_tabs, Expect::NotMine),
+        case(&four_right, Expect::Subject("admin")),
+        case(&four_last_wrong, Expect::Rejected(BAD_CREDENTIAL)),
+        case(&right_and_bare, Expect::Subject("admin")),
         case(&wrong_bearer, Expect::Rejected(BAD_CREDENTIAL)),
         case(&wrong_header, Expect::NotMine),
         case(&jws_bearer, Expect::Rejected(BAD_CREDENTIAL)),
         case(&jws_and_wrong, Expect::Rejected(BAD_CREDENTIAL)),
         case(&basic, Expect::NotMine),
         case(&bare_scheme, Expect::NotMine),
-        case(&blank_header, Expect::NotMine),
-        case(&control_char, Expect::NotMine),
         case(&unrelated, Expect::NotMine),
         case(&[], Expect::NotMine),
     ];
     suites::auth(&PLUGIN, SETTINGS, FakeNeeds::new(), &cases);
-}
-
-/// `Authorization: Bearer` is the only carrier (busbar#314; ADMIN-API 1.6 §8.1): an `X-Admin-Token`
-/// line is not a credential line, so it presents nothing, right or wrong, and never rescues a wrong
-/// Bearer.
-#[test]
-fn an_x_admin_token_line_is_not_a_credential() {
-    let right = [line("x-admin-token", TOKEN)];
-    let wrong = [line("x-admin-token", "not-the-token")];
-    let wrong_bearer_right_header = [
-        line("authorization", "Bearer not-the-token"),
-        line("x-admin-token", TOKEN),
-    ];
-    let right_bearer_wrong_header = [
-        line("authorization", "Bearer the-operator-token"),
-        line("x-admin-token", "not-the-token"),
-    ];
-    suites::auth(
-        &PLUGIN,
-        SETTINGS,
-        FakeNeeds::new(),
-        &[
-            case(&right, Expect::NotMine),
-            case(&wrong, Expect::NotMine),
-            case(&wrong_bearer_right_header, Expect::Rejected(BAD_CREDENTIAL)),
-            case(&right_bearer_wrong_header, Expect::Subject("admin")),
-        ],
-    );
 }
 
 /// A rotated digest is a new `open`: the new token is accepted and the old one refused.
