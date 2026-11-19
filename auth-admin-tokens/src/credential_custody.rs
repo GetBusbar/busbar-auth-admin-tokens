@@ -8,21 +8,6 @@ use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
 use crate::{digest_bytes, is_digest, Sha256, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
 
-// The same runtime regression runs against both the pre-fix String and guarded owner.
-trait TokenBytes {
-    fn token_bytes(&self) -> &[u8];
-}
-impl TokenBytes for String {
-    fn token_bytes(&self) -> &[u8] {
-        self.as_bytes()
-    }
-}
-impl TokenBytes for SecureVec {
-    fn token_bytes(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Digest(Sha256),
@@ -62,7 +47,7 @@ fn previous(settings: &[u8]) -> Outcome {
 fn actual(settings: &[u8]) -> Outcome {
     match classify(settings) {
         Ok(Older::Digest(digest)) => Outcome::Digest(digest),
-        Ok(Older::Literal(token)) => Outcome::Literal(token.token_bytes().to_vec()),
+        Ok(Older::Literal(token)) => Outcome::Literal(token.as_slice().to_vec()),
         Ok(Older::Reference) => Outcome::Reference,
         Err(error) => Outcome::Refused(error.text().to_owned()),
     }
@@ -191,7 +176,7 @@ fn actual_classifier_retires_plain_and_escaped_native_scratch_and_literal_owners
             let result = classify(&input);
             assert_eq!(result.is_ok(), accepted);
             if let Ok(Older::Literal(literal)) = &result {
-                assert!(literal.token_bytes() == token.as_slice(), "literal differs");
+                assert!(literal.as_slice() == token.as_slice(), "literal differs");
             }
             drop(input);
             drop(token);

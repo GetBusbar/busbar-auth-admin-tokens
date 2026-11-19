@@ -82,44 +82,26 @@ fn header_text(value: &[u8]) -> Option<&str> {
     std::str::from_utf8(value).ok()
 }
 
-/// The token of an `Authorization` value already known to be header text, in the Bearer scheme:
-/// the scheme matched case-insensitively, the token non-empty. The Bearer scheme's separator
-/// is one or more ASCII spaces (RFC 6750 §2.1); consume that run, preserving all subsequent token
-/// bytes. A tab is not a scheme separator, and a leading space leaves the scheme empty.
-fn bearer_of_text(text: &str) -> Option<&str> {
-    let (scheme, token) = text.split_once(' ')?;
-    let token = token.trim_start_matches(' ');
-    (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then_some(token)
-}
+/// The log line for an `authorization` value that is not header text (never the value).
+const NOT_TEXT: &str = "admin token line authorization is not header text and is read as absent";
 
-/// What one presented credential line comes to.
-#[derive(Debug, PartialEq, Eq)]
-enum Line<'a> {
-    /// The credential this line carries.
-    Token(&'a str),
-    /// A line this plugin does not read (another scheme): silently absent.
-    Other,
-    /// A value that is not header text: read as absent, and logged (never the value).
-    NotText,
-    /// A line that is present and carries no token: read as absent, and logged.
-    NoToken,
-}
+/// The log line for a Bearer that carries no token.
+const NO_TOKEN: &str = "admin token line authorization carries no token and is read as absent";
 
-/// The Bearer off one `authorization` line. Another scheme is a silent absence.
-fn bearer_line(value: &[u8]) -> Line<'_> {
-    let Some(text) = header_text(value) else {
-        return Line::NotText;
-    };
-    match bearer_of_text(text) {
-        Some(token) => Line::Token(token),
-        None => {
-            let scheme = text.split_once(' ').map_or(text, |(scheme, _)| scheme);
-            if scheme.eq_ignore_ascii_case("bearer") {
-                Line::NoToken
-            } else {
-                Line::Other
-            }
-        }
+/// The Bearer token off one `authorization` line: the scheme matched case-insensitively, then the
+/// scheme's separator, one or more ASCII spaces (RFC 6750 §2.1), consumed as a run; every token byte
+/// after it is preserved. A tab is not a separator, and a leading space leaves the scheme empty.
+/// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
+/// the log: a value that is not header text, or a Bearer with no token.
+fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
+    let text = header_text(value).ok_or(NOT_TEXT)?;
+    let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return Ok(None);
+    }
+    match rest.trim_start_matches(' ') {
+        "" => Err(NO_TOKEN),
+        token => Ok(Some(token)),
     }
 }
 
@@ -134,9 +116,8 @@ enum Verdict {
     Reject,
 }
 
-/// Judge every presented Bearer (`bearers`, off the `authorization` lines) against the configured
-/// admin token digest, comparing each with `matches` ([`token_matches`]; the parameter is the seam
-/// that lets a test count the compares).
+/// Judge every presented Bearer (`bearers`, off the `authorization` lines), asking `matches`
+/// ([`token_matches`] against the configured digest) of each as it is read: nothing is collected.
 ///
 /// Timing stance: every presented copy is compared, with no short circuit, and the results fold with
 /// bitwise-AND, so the count of compares depends only on how many lines were presented, never on
@@ -147,31 +128,27 @@ enum Verdict {
 /// every copy does. A credential presented and not matching is a wrong credential, whatever its
 /// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
 /// the next `admin_auth:` module.
-fn judge(
-    configured: &Sha256,
-    bearers: &[&str],
-    matches: impl Fn(&str, &Sha256) -> bool,
-) -> Verdict {
-    if bearers.is_empty() {
-        return Verdict::Pass;
-    }
+fn judge<'a>(bearers: impl Iterator<Item = &'a str>, matches: impl Fn(&str) -> bool) -> Verdict {
+    let mut presented = false;
     let mut every = 1u8;
-    for &token in bearers {
-        every &= std::hint::black_box(u8::from(matches(token, configured)));
+    for token in bearers {
+        presented = true;
+        every &= std::hint::black_box(u8::from(matches(token)));
     }
-    if std::hint::black_box(every) != 0 {
-        return Verdict::Identity;
+    if !presented {
+        Verdict::Pass
+    } else if std::hint::black_box(every) != 0 {
+        Verdict::Identity
+    } else {
+        Verdict::Reject
     }
-    Verdict::Reject
 }
 
 /// Whether `token` is the configured admin token: its SHA-256 digest (through the host's crypto),
 /// compared with the configured digest in constant time. A host that cannot digest never matches.
 fn token_matches(h: &Host, token: &str, configured: &Sha256) -> bool {
-    match h.digest(Hash::Sha256, token.as_bytes()) {
-        Ok(digest) => digest.ct_eq(configured),
-        Err(_) => false,
-    }
+    h.digest(Hash::Sha256, token.as_bytes())
+        .is_ok_and(|digest| digest.ct_eq(configured))
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
@@ -202,7 +179,8 @@ pub(crate) fn is_digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// The digest bytes of 64 lower-case hex characters already checked by [`is_digest`].
+/// The digest bytes of 64 hex characters the caller has already checked ([`is_digest`], or the bare
+/// string's either-case check in [`migrate`]).
 fn digest_bytes(text: &str) -> Sha256 {
     let mut out = [0u8; 32];
     for (byte, pair) in out.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
@@ -211,24 +189,26 @@ fn digest_bytes(text: &str) -> Sha256 {
     out
 }
 
-/// One lower-case hex digit's value (0 for anything else; callers pass checked text).
+/// One hex digit's value, either case (0 for anything else; callers pass checked text).
 const fn nibble(c: u8) -> u8 {
     match c {
         b'0'..=b'9' => c - b'0',
         b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
         _ => 0,
     }
 }
 
-/// A digest as 64 lower-case hex characters.
-pub(crate) fn digest_hex(digest: &Sha256) -> String {
+/// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`, built
+/// on the stack.
+fn canonical(digest: &Sha256) -> [u8; 77] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(DIGEST_HEX_LEN);
-    for &b in digest {
-        text.push(char::from(HEX[usize::from(b >> 4)]));
-        text.push(char::from(HEX[usize::from(b & 0xf)]));
+    let mut object =
+        *b"{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
+    for (pair, &b) in object[11..75].as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+        *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
-    text
+    object
 }
 
 /// The configured digest out of the canonical settings object: exactly `{"sha256": "<64 lower-case
@@ -288,29 +268,6 @@ pub(crate) fn config_refusal(text: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, text)
 }
 
-/// The settings as `open` reads them: the digest to judge against, and the canonical object when the
-/// settings arrived in an older shape (so `settled` can hand it back).
-pub(crate) struct Settings {
-    /// The configured admin token digest.
-    pub(crate) digest: Sha256,
-    /// The canonical `{"sha256": ..}` object, when the settings were converted.
-    pub(crate) canonical: Option<String>,
-}
-
-/// Read `settings` in any supported shape (the canonical object first, then [`migrate`]'s earlier
-/// shapes). `opening` is `open` (reports a conversion in the log, refuses an unresolved reference)
-/// as against `check` (a DRY_RUN: no report, a reference is a shape that will resolve).
-pub(crate) fn read(h: &Host, settings: &[u8], opening: bool) -> Result<Settings, Fail> {
-    match canonical_digest(settings) {
-        Ok(Some(digest)) => Ok(Settings {
-            digest,
-            canonical: None,
-        }),
-        Ok(None) => migrate::convert(h, settings, opening),
-        Err(reason) => Err(config_refusal(reason)),
-    }
-}
-
 /// The plugin: the configured admin token's SHA-256 digest (never the raw token).
 ///
 /// Immutable: a reload carrying a rotated digest is a new `open`, the old instance serving until the
@@ -318,8 +275,8 @@ pub(crate) fn read(h: &Host, settings: &[u8], opening: bool) -> Result<Settings,
 pub(crate) struct AdminTokens {
     /// The digest this instance judges against.
     digest: Sha256,
-    /// The canonical settings, when `open` converted an older shape.
-    canonical: Option<String>,
+    /// Whether `open` converted an older settings shape, so `settled` hands the canonical object back.
+    converted: bool,
 }
 
 impl std::fmt::Debug for AdminTokens {
@@ -329,23 +286,35 @@ impl std::fmt::Debug for AdminTokens {
 }
 
 impl Open for AdminTokens {
+    /// The canonical object first, then [`migrate`]'s earlier shapes, converted.
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let settings = config.with(|bytes| read(h, bytes, true))?;
-        Ok(Self {
-            digest: settings.digest,
-            canonical: settings.canonical,
-        })
+        config.with(
+            |settings| match canonical_digest(settings).map_err(config_refusal)? {
+                Some(digest) => Ok(Self {
+                    digest,
+                    converted: false,
+                }),
+                None => migrate::convert(h, settings),
+            },
+        )
     }
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        match &self.canonical {
-            Some(bag) => settled::config(w, bag.as_bytes()),
-            None => Ok(()),
+        if self.converted {
+            settled::config(w, &canonical(&self.digest))
+        } else {
+            Ok(())
         }
     }
 
-    fn check(h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        read(h, config, false).map(|_| ())
+    /// A DRY_RUN judges the shape only and calls no host service (a config-only CHECK may call none
+    /// but the deployment id: busbar 694764d34e, acb72dd8e2): an earlier shape is classified, never
+    /// hashed, and a 1.5 `token` still written as a reference is a shape that will resolve.
+    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        match canonical_digest(config).map_err(config_refusal)? {
+            Some(_) => Ok(()),
+            None => migrate::classify(config).map(|_| ()),
+        }
     }
 
     fn describe(d: &mut Describe<'_>) {
@@ -363,16 +332,16 @@ impl Auth for AdminTokens {
     /// does. The line is declared `D_CRED_HEADER`, so core strips it upstream whatever the verdict.
     /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
     fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
-        let mut bearers = Copies::new();
-        for pair in req.headers.get() {
-            if pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER) {
-                bearers.extend(note(h, AUTHORIZATION_HEADER, bearer_line(pair.value.get())));
-            }
-        }
-        let verdict = judge(&self.digest, bearers.as_slice(), |token, configured| {
-            token_matches(h, token, configured)
-        });
-        match verdict {
+        let lines = req.headers.get().iter();
+        let bearers = lines
+            .filter(|pair| pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER))
+            .filter_map(|pair| {
+                bearer_line(pair.value.get()).unwrap_or_else(|absent| {
+                    h.log(level::INFO, absent);
+                    None
+                })
+            });
+        match judge(bearers, |token| token_matches(h, token, &self.digest)) {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.
@@ -384,78 +353,6 @@ impl Auth for AdminTokens {
                 out.put_fact(auth::F_CACHE_S, 0)?;
                 Ok(())
             }
-        }
-    }
-}
-
-/// The token a line carries, if any; a line that is present but yields none says so in the log
-/// (the line's name, never its value).
-fn note<'a>(h: &Host, line: &str, parsed: Line<'a>) -> Option<&'a str> {
-    match parsed {
-        Line::Token(token) => Some(token),
-        Line::Other => None,
-        Line::NotText => {
-            h.log(
-                level::INFO,
-                &format!("admin token line {line} is not header text and is read as absent"),
-            );
-            None
-        }
-        Line::NoToken => {
-            h.log(
-                level::INFO,
-                &format!("admin token line {line} carries no token and is read as absent"),
-            );
-            None
-        }
-    }
-}
-
-/// The presented Bearer copies, in order: inline for the usual one or two lines, spilled to the heap
-/// only for a request repeating the line more often, so the common verify collects them without
-/// allocating.
-struct Copies<'a> {
-    /// The first [`Copies::INLINE`] copies, while nothing has spilled.
-    inline: [&'a str; Copies::INLINE],
-    /// How many of `inline` are filled.
-    len: usize,
-    /// Every copy, once more than [`Copies::INLINE`] were presented.
-    spilled: Vec<&'a str>,
-}
-
-impl<'a> Copies<'a> {
-    /// How many copies are held without allocating.
-    const INLINE: usize = 2;
-
-    const fn new() -> Self {
-        Self {
-            inline: [""; Self::INLINE],
-            len: 0,
-            spilled: Vec::new(),
-        }
-    }
-
-    /// Append `copy`, if any.
-    fn extend(&mut self, copy: Option<&'a str>) {
-        let Some(copy) = copy else { return };
-        if self.spilled.is_empty() && self.len < Self::INLINE {
-            self.inline[self.len] = copy;
-            self.len += 1;
-        } else {
-            if self.spilled.is_empty() {
-                self.spilled.reserve(Self::INLINE * 2);
-                self.spilled.extend_from_slice(&self.inline[..self.len]);
-            }
-            self.spilled.push(copy);
-        }
-    }
-
-    /// Every copy, in the order presented.
-    fn as_slice(&self) -> &[&'a str] {
-        if self.spilled.is_empty() {
-            &self.inline[..self.len]
-        } else {
-            &self.spilled
         }
     }
 }

@@ -39,20 +39,20 @@ echo "sha256: $(printf %s "$token" | openssl dgst -sha256 -r | cut -d' ' -f1)"
 
 Store the generated admin token as an operator secret. Put only the digest in the configuration.
 
-**Migration.** The plugin migrates its own earlier settings shapes (`busbar --migrate-config`): the
-bare digest string this plugin took before the object becomes `{ "sha256": "<digest>" }`, and a
-1.5 `token` given as a literal string is replaced by its SHA-256 digest. A 1.5 `token` given as a
-secret reference (`{ env: .. }`, `{ file: .. }`) cannot be resolved while migrating and is left for
-review. Settings already in the object shape are left alone, so a rerun changes nothing.
+**Migration.** The plugin migrates its own earlier settings shapes every time it opens (at start-up
+and on a configuration reload): the bare digest string this plugin took before the object becomes
+`{ "sha256": "<digest>" }`, and a 1.5 `token` is replaced by its SHA-256 digest, whether it was
+written as a literal string or as a secret reference (`{ env: .. }`, `{ file: .. }`; busbar resolves
+the reference before the plugin opens). The plugin hands the object back to busbar, which writes it
+to the configuration; if that write does not happen, the next open converts again. A reference that
+does not resolve is refused: there is no token to hash. Settings already in the object shape are
+left alone.
 
 **Rotation.** To rotate the admin token, configure the new digest object: it takes effect when busbar opens
 the `admin-tokens` module with the new settings (at start-up, or on a configuration reload, which
-rebuilds the admin chain). At busbar 1.6.0 the host's `refresh` of this
-module (the admin credential-cache flush) re-sends the settings the instance was opened with, so it
-does not rotate the digest. A `refresh` that does carry a rotated digest (the plugin ABI allows
-one) replaces the digest held, with no re-open: the new token is accepted and the old one refused.
-A `refresh` whose settings are not the digest object is refused (never echoing the value) and logged, and
-the held digest stands.
+rebuilds the admin chain). There is no grace period: from the moment the new instance serves, the
+new token is accepted and the old one refused. Verdicts are never cached, so nothing remembers the
+old token.
 
 **Carrier.** The token is read off one line only: `Authorization: Bearer <token>` (scheme matched
 case-insensitively). Bearer is the only admin scheme in 1.6.0: the 1.5 `X-Admin-Token` header is
