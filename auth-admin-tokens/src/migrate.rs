@@ -132,11 +132,37 @@ impl std::fmt::Debug for Older {
     }
 }
 
-/// Classify `settings` as an earlier shape.
+/// Classify `settings` as an earlier shape. Every exit wipes the stack the reads below it used.
 ///
 /// # Errors
 /// `R_CONFIG` (never echoing the value) for settings in no shape this plugin knows.
 pub(crate) fn classify(settings: &[u8]) -> Result<Older, Fail> {
+    let classified = read_shape(settings);
+    wipe_stack(STACK_WIPE_FRAMES);
+    classified
+}
+
+/// How many 4 KiB frames [`wipe_stack`] zeroes below [`classify`]: sonic-rs's SIMD reader spills 16- to
+/// 64-byte pieces of the document (the token among them) into its own frames and nothing clears a frame when
+/// it returns. The engine measured that residue within 36 KiB of the caller for a flat document in an
+/// unoptimised build and wipes 64 KiB plus 6 KiB per nesting level for its own secret JSON reads (busbar
+/// b36942cb2e, 6cb02d9a55); a settings document here is at most two levels deep, so 76 KiB.
+const STACK_WIPE_FRAMES: usize = 19;
+
+/// Zero `frames` frames of 4 KiB, one below the other, below the caller. Each frame is observed after the
+/// inner call, so none is elided or reused before it is written.
+#[inline(never)]
+fn wipe_stack(frames: usize) {
+    let frame = [0_u8; 4096];
+    std::hint::black_box(&frame);
+    if frames > 1 {
+        wipe_stack(frames - 1);
+    }
+    std::hint::black_box(&frame);
+}
+
+/// [`classify`]'s reads, before the stack is wiped.
+fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
     // Preserve the native parser's size refusal before allocating its guarded scratch.
     if settings.len() > u32::MAX as usize {
         return Err(config_refusal(SETTINGS_SHAPE));

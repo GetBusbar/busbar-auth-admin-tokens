@@ -307,8 +307,9 @@ impl Open for AdminTokens {
         }
     }
 
-    /// A DRY_RUN judges the shape only: an earlier shape is classified, never hashed, and a 1.5
-    /// `token` still written as a reference is a shape that will resolve.
+    /// A DRY_RUN judges the shape only and calls no host service (a config-only CHECK may call none
+    /// but the deployment id: busbar 694764d34e, acb72dd8e2): an earlier shape is classified, never
+    /// hashed, and a 1.5 `token` still written as a reference is a shape that will resolve.
     fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         match canonical_digest(config).map_err(config_refusal)? {
             Some(_) => Ok(()),
