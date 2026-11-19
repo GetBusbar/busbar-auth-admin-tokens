@@ -179,7 +179,8 @@ pub(crate) fn is_digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
 
-/// The digest bytes of 64 lower-case hex characters already checked by [`is_digest`].
+/// The digest bytes of 64 hex characters the caller has already checked ([`is_digest`], or the bare
+/// string's either-case check in [`migrate`]).
 fn digest_bytes(text: &str) -> Sha256 {
     let mut out = [0u8; 32];
     for (byte, pair) in out.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
@@ -188,24 +189,26 @@ fn digest_bytes(text: &str) -> Sha256 {
     out
 }
 
-/// One lower-case hex digit's value (0 for anything else; callers pass checked text).
+/// One hex digit's value, either case (0 for anything else; callers pass checked text).
 const fn nibble(c: u8) -> u8 {
     match c {
         b'0'..=b'9' => c - b'0',
         b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
         _ => 0,
     }
 }
 
-/// A digest as 64 lower-case hex characters.
-pub(crate) fn digest_hex(digest: &Sha256) -> String {
+/// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`, built
+/// on the stack.
+fn canonical(digest: &Sha256) -> [u8; 77] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut text = String::with_capacity(DIGEST_HEX_LEN);
-    for &b in digest {
-        text.push(char::from(HEX[usize::from(b >> 4)]));
-        text.push(char::from(HEX[usize::from(b & 0xf)]));
+    let mut object =
+        *b"{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
+    for (pair, &b) in object[11..75].as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+        *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
-    text
+    object
 }
 
 /// The configured digest out of the canonical settings object: exactly `{"sha256": "<64 lower-case
@@ -265,29 +268,6 @@ pub(crate) fn config_refusal(text: &'static str) -> Fail {
     Fail::refused_because(refused::R_CONFIG, text)
 }
 
-/// The settings as `open` reads them: the digest to judge against, and the canonical object when the
-/// settings arrived in an older shape (so `settled` can hand it back).
-pub(crate) struct Settings {
-    /// The configured admin token digest.
-    pub(crate) digest: Sha256,
-    /// The canonical `{"sha256": ..}` object, when the settings were converted.
-    pub(crate) canonical: Option<String>,
-}
-
-/// Read `settings` in any supported shape (the canonical object first, then [`migrate`]'s earlier
-/// shapes). `opening` is `open` (reports a conversion in the log, refuses an unresolved reference)
-/// as against `check` (a DRY_RUN: no report, a reference is a shape that will resolve).
-pub(crate) fn read(h: &Host, settings: &[u8], opening: bool) -> Result<Settings, Fail> {
-    match canonical_digest(settings) {
-        Ok(Some(digest)) => Ok(Settings {
-            digest,
-            canonical: None,
-        }),
-        Ok(None) => migrate::convert(h, settings, opening),
-        Err(reason) => Err(config_refusal(reason)),
-    }
-}
-
 /// The plugin: the configured admin token's SHA-256 digest (never the raw token).
 ///
 /// Immutable: a reload carrying a rotated digest is a new `open`, the old instance serving until the
@@ -295,8 +275,8 @@ pub(crate) fn read(h: &Host, settings: &[u8], opening: bool) -> Result<Settings,
 pub(crate) struct AdminTokens {
     /// The digest this instance judges against.
     digest: Sha256,
-    /// The canonical settings, when `open` converted an older shape.
-    canonical: Option<String>,
+    /// Whether `open` converted an older settings shape, so `settled` hands the canonical object back.
+    converted: bool,
 }
 
 impl std::fmt::Debug for AdminTokens {
@@ -306,23 +286,34 @@ impl std::fmt::Debug for AdminTokens {
 }
 
 impl Open for AdminTokens {
+    /// The canonical object first, then [`migrate`]'s earlier shapes, converted.
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        let settings = config.with(|bytes| read(h, bytes, true))?;
-        Ok(Self {
-            digest: settings.digest,
-            canonical: settings.canonical,
-        })
+        config.with(
+            |settings| match canonical_digest(settings).map_err(config_refusal)? {
+                Some(digest) => Ok(Self {
+                    digest,
+                    converted: false,
+                }),
+                None => migrate::convert(h, settings),
+            },
+        )
     }
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        match &self.canonical {
-            Some(bag) => settled::config(w, bag.as_bytes()),
-            None => Ok(()),
+        if self.converted {
+            settled::config(w, &canonical(&self.digest))
+        } else {
+            Ok(())
         }
     }
 
-    fn check(h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        read(h, config, false).map(|_| ())
+    /// A DRY_RUN judges the shape only: an earlier shape is classified, never hashed, and a 1.5
+    /// `token` still written as a reference is a shape that will resolve.
+    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        match canonical_digest(config).map_err(config_refusal)? {
+            Some(_) => Ok(()),
+            None => migrate::classify(config).map(|_| ()),
+        }
     }
 
     fn describe(d: &mut Describe<'_>) {

@@ -3,9 +3,9 @@
 
 //! The settings shapes this plugin took before the `{sha256}` object. The plugin migrates its own
 //! settings (ARC-5): core never knows these shapes. There is no `migrate` method or entry (round 31):
-//! [`convert`] is called from `open` and `check` ([`crate::read`]) on every load path, keyed on the
-//! settings' own shape (a canonical object never reaches here), and `open` hands the canonical object
-//! back through `Open::settled`. Runtime reading stays strict: [`crate::canonical_digest`] takes the
+//! `open` calls [`convert`] and `check` calls [`classify`] (a DRY_RUN judges the shape and hashes
+//! nothing), keyed on the settings' own shape (a canonical object never reaches here), and `open`
+//! hands the canonical object back through `Open::settled`. Runtime reading stays strict: [`crate::canonical_digest`] takes the
 //! object and nothing else. The plugin holds no data, so it has no data marker to refuse as newer.
 //!
 //! The shapes handled:
@@ -24,8 +24,8 @@ use serde::{Deserialize, Deserializer};
 use sonic_rs::{BorrowedRaw, JsonType};
 
 use crate::{
-    config_refusal, digest_bytes, digest_hex, nibble, Settings, Sha256, DIGEST_HEX_LEN,
-    EMPTY_TOKEN_SHA256, SETTINGS_SHAPE,
+    config_refusal, digest_bytes, AdminTokens, Sha256, DIGEST_HEX_LEN, EMPTY_TOKEN_SHA256,
+    SETTINGS_SHAPE,
 };
 
 /// The refusal of a `token` that is an unresolved secret reference: `open` receives it resolved, so
@@ -150,11 +150,7 @@ pub(crate) fn classify(settings: &[u8]) -> Result<Older, Fail> {
             if text.len() != DIGEST_HEX_LEN || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(config_refusal(BARE_NOT_A_DIGEST));
             }
-            let mut digest = [0; 32];
-            for (byte, pair) in digest.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-                *byte = (nibble(pair[0].to_ascii_lowercase()) << 4)
-                    | nibble(pair[1].to_ascii_lowercase());
-            }
+            let digest = digest_bytes(text);
             return if digest == digest_bytes(EMPTY_TOKEN_SHA256) {
                 Err(config_refusal(BARE_NOT_A_DIGEST))
             } else {
@@ -184,21 +180,19 @@ pub(crate) fn classify(settings: &[u8]) -> Result<Older, Fail> {
     }
 }
 
-/// `settings` in an earlier shape as the settings `open` serves, plus the canonical object to hand
-/// back. `opening` is false for `check`: nothing is logged and an unresolved reference passes.
+/// `settings` in an earlier shape as the instance `open` serves, marked converted so `settled` hands
+/// the canonical object back. The conversion is reported in the log.
 ///
 /// # Errors
-/// `R_CONFIG` for a shape no earlier release took, or an unresolved reference when opening.
-pub(crate) fn convert(h: &Host, settings: &[u8], opening: bool) -> Result<Settings, Fail> {
+/// `R_CONFIG` for a shape no earlier release took, or a reference that did not resolve.
+pub(crate) fn convert(h: &Host, settings: &[u8]) -> Result<AdminTokens, Fail> {
     let (digest, report) = match classify(settings)? {
         Older::Digest(digest) => (
             digest,
             "settings: the bare digest string is now the object {\"sha256\": \"<digest>\"}",
         ),
         Older::Literal(token) => {
-            let hashed = h
-                .digest(Hash::Sha256, token.as_slice())
-                .map_err(Fail::from)?;
+            let hashed = h.digest(Hash::Sha256, token.as_slice())?;
             let mut digest = [0u8; 32];
             digest.copy_from_slice(hashed.as_slice());
             (
@@ -207,19 +201,11 @@ pub(crate) fn convert(h: &Host, settings: &[u8], opening: bool) -> Result<Settin
                  settings.sha256",
             )
         }
-        Older::Reference if opening => return Err(config_refusal(TOKEN_REFERENCE)),
-        Older::Reference => {
-            return Ok(Settings {
-                digest: [0; 32],
-                canonical: None,
-            })
-        }
+        Older::Reference => return Err(config_refusal(TOKEN_REFERENCE)),
     };
-    if opening {
-        h.log(level::INFO, report);
-    }
-    Ok(Settings {
-        canonical: Some(format!("{{\"sha256\":\"{}\"}}", digest_hex(&digest))),
+    h.log(level::INFO, report);
+    Ok(AdminTokens {
         digest,
+        converted: true,
     })
 }

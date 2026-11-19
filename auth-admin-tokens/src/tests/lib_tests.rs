@@ -153,16 +153,18 @@ fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
 fn debug_never_prints_the_configured_digest() {
     let plugin = AdminTokens {
         digest: digest_bytes(SECRET_DIGEST),
-        canonical: None,
+        converted: true,
     };
     let shown = format!("{plugin:?}");
     assert!(!shown.contains(SECRET_DIGEST), "{shown}");
     assert!(!shown.contains("2bb8"), "{shown}");
 }
 
-/// A digest reads to the bytes it spells and writes back to the same lower-case text.
+/// A digest reads to the bytes it spells, and the canonical object written for those bytes is the
+/// object holding the same lower-case text, which reads back to the same digest. An upper-case
+/// spelling (the bare string `migrate` normalizes) reads to the same bytes.
 #[test]
-fn a_digest_round_trips_through_its_hex() {
+fn a_digest_round_trips_through_the_canonical_object() {
     for text in [
         SECRET_DIGEST,
         &"0".repeat(64),
@@ -170,7 +172,11 @@ fn a_digest_round_trips_through_its_hex() {
         &"0123456789abcdef".repeat(4),
     ] {
         assert!(is_digest(text));
-        assert_eq!(digest_hex(&digest_bytes(text)), *text);
+        let digest = digest_bytes(text);
+        let object = canonical(&digest);
+        assert_eq!(object.as_slice(), settings_of(text).as_bytes());
+        assert_eq!(canonical_digest(&object), Ok(Some(digest)));
+        assert_eq!(digest_bytes(&text.to_ascii_uppercase()), digest);
     }
 }
 
@@ -269,14 +275,14 @@ fn a_document_that_is_not_exactly_the_sha256_object_is_not_canonical() {
 fn the_settings_reader_agrees_with_a_json_parser() {
     let h = SECRET_DIGEST;
     let (head, tail) = h.split_at(32);
-    let parsed = |settings: &[u8]| -> Option<String> {
+    let parsed = |settings: &[u8]| -> Option<Sha256> {
         let value: Value = sonic_rs::from_slice(settings).ok()?;
         let object = value.as_object()?;
         if object.len() != 1 {
             return None;
         }
         let digest = value.get("sha256")?.as_str()?;
-        (is_digest(digest) && digest != EMPTY_TOKEN_SHA256).then(|| digest.to_owned())
+        (is_digest(digest) && digest != EMPTY_TOKEN_SHA256).then(|| digest_bytes(digest))
     };
     let mut documents = Vec::new();
     for inner in [
@@ -308,10 +314,7 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     documents.push(settings_of(EMPTY_TOKEN_SHA256));
     documents.push(settings_of(h));
     for settings in documents {
-        let ours = canonical_digest(settings.as_bytes())
-            .ok()
-            .flatten()
-            .map(|digest| digest_hex(&digest));
+        let ours = canonical_digest(settings.as_bytes()).ok().flatten();
         assert_eq!(ours, parsed(settings.as_bytes()), "{settings:?}");
     }
 }
