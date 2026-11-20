@@ -3,7 +3,7 @@
 
 //! The built-in `admin-tokens` ADMIN auth PLUGIN (MIN-3, `kind: auth`).
 //!
-//! A module for the `admin_auth:` chain (the parallel chain gating `/admin/v1/*`): the single
+//! A module for the admin auth chain (`admin_auth:`, the chain core runs for its admin API): the single
 //! operator admin token, presented as `Authorization: Bearer` (the only admin scheme, busbar#314;
 //! ADMIN-API 1.6 §8.1: the 1.5 `X-Admin-Token` carrier is removed). Architecturally a peer of any
 //! external admin module (AD/OIDC); this one is credential-compare only.
@@ -11,7 +11,7 @@
 //! ## One plugin, one `verify`
 //!
 //! [`AdminTokens`] implements the SDK's `Auth` kind trait (`verify` only: pure compute, no Need) and
-//! `Open`. It declares its credential line with `D_CRED_HEADER` (core strips it upstream whatever
+//! `Open`. It declares its credential line with `D_CRED_HEADER` and `D_CARRIER` (core strips it upstream whatever
 //! the verdict, so the plugin names no strip of its own), declares `FB_OPERATOR` (the operator
 //! credential), and answers `ID_SUBJECT` `admin` with `F_CACHE_S` 0 (a compare against a value the
 //! operator can rotate is never worth caching). Core owns the verdict cache, the redaction and every
@@ -19,7 +19,8 @@
 //!
 //! ## `open` is the migration
 //!
-//! Settings are the `{"sha256": "<64 lower-case hex>"}` object. Earlier shapes (a bare digest string,
+//! Settings are the `{"sha256": "<64 lower-case hex>"}` object, or `{"sha256": [..]}` with 1 to 8
+//! distinct digests, any of whose tokens is accepted (ADMIN-TOKEN-MIGRATE r3.1 §6). Earlier shapes (a bare digest string,
 //! a 1.5 literal `token`) are converted by [`migrate`] on every load path and handed back through
 //! `Open::settled` as the canonical object; the 1.5 `token` reference form arrives resolved through
 //! `D_REF_PATH`. A reload is a new `open`: a rotated digest is a new instance, the old one serving
@@ -52,6 +53,10 @@ mod migrate_tests;
 #[cfg(test)]
 mod credential_custody;
 
+#[cfg(test)]
+#[path = "tests/dependency_guard_tests.rs"]
+mod dependency_guard_tests;
+
 /// The fixed principal id the operator admin token identifies as. The built-in operator credential
 /// carries FULL admin scope by definition (it is the root credential the deployment was born with);
 /// group-mapped external principals get their scope from `group_map:` instead.
@@ -59,6 +64,9 @@ pub(crate) const ADMIN_TOKENS_PRINCIPAL_ID: &str = "admin";
 
 /// The line the Bearer arrives on (lower-case), as `Bearer <token>`.
 pub(crate) const AUTHORIZATION_HEADER: &str = "authorization";
+
+/// The scheme word the `authorization` line's value starts with (the carrier's DC_SCHEME).
+const BEARER_SCHEME: &str = "Bearer";
 
 /// The length of a SHA-256 digest in hex.
 pub(crate) const DIGEST_HEX_LEN: usize = 64;
@@ -144,11 +152,21 @@ fn judge<'a>(bearers: impl Iterator<Item = &'a str>, matches: impl Fn(&str) -> b
     }
 }
 
-/// Whether `token` is the configured admin token: its SHA-256 digest (through the host's crypto),
-/// compared with the configured digest in constant time. A host that cannot digest never matches.
-fn token_matches(h: &Host, token: &str, configured: &Sha256) -> bool {
-    h.digest(Hash::Sha256, token.as_bytes())
-        .is_ok_and(|digest| digest.ct_eq(configured))
+/// Whether `token` is one of the configured admin tokens: its SHA-256 digest (through the host's
+/// crypto), hashed once and compared in constant time with every configured digest, with no short
+/// circuit, so the work depends only on how many digests are configured. A host that cannot digest
+/// never matches.
+fn token_matches(h: &Host, token: &str, configured: &Digests) -> bool {
+    match h.digest(Hash::Sha256, token.as_bytes()) {
+        Ok(digest) => {
+            let mut any = 0u8;
+            for entry in configured.as_slice() {
+                any |= std::hint::black_box(u8::from(digest.ct_eq(entry)));
+            }
+            std::hint::black_box(any) != 0
+        }
+        Err(_) => false,
+    }
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
@@ -234,6 +252,122 @@ pub(crate) fn canonical_digest(settings: &[u8]) -> Result<Option<Sha256>, &'stat
     Ok(Some(digest_bytes(text)))
 }
 
+/// The most digests one `sha256` list holds (r3.1 §6).
+pub(crate) const MAX_DIGESTS: usize = 8;
+
+/// The refusal of a `sha256` list that is empty or longer than [`MAX_DIGESTS`]. It never echoes what
+/// it was given.
+pub(crate) const DIGEST_COUNT: &str =
+    "settings: a sha256 list holds 1 to 8 digests (the values are \
+                                not echoed)";
+
+/// The refusal of a `sha256` list naming one digest twice. It never echoes what it was given.
+pub(crate) const DUPLICATE_DIGEST: &str =
+    "settings: a sha256 list names a digest twice (the values \
+                                   are not echoed)";
+
+/// The configured digests: one, or a list of up to [`MAX_DIGESTS`] distinct ones (any of their
+/// tokens is accepted, so a token rotates without a gap). Digests are not secrets, but `Debug` is
+/// not derived so no log line ever carries them.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Digests {
+    entries: [Sha256; MAX_DIGESTS],
+    len: usize,
+}
+
+impl Digests {
+    /// The one digest `digest`.
+    pub(crate) fn one(digest: Sha256) -> Self {
+        let mut entries = [[0; 32]; MAX_DIGESTS];
+        entries[0] = digest;
+        Digests { entries, len: 1 }
+    }
+
+    /// The configured digests, in configured order.
+    pub(crate) fn as_slice(&self) -> &[Sha256] {
+        &self.entries[..self.len]
+    }
+}
+
+/// The configured digests out of the canonical settings object: `{"sha256": "<digest>"}` (as
+/// [`canonical_digest`]) or `{"sha256": ["<digest>", ...]}` with 1 to [`MAX_DIGESTS`] distinct
+/// digests. `Ok(None)` is a document that is neither (an older shape for [`migrate`], or nothing this
+/// plugin takes).
+///
+/// # Errors
+/// [`NOT_A_DIGEST`] or [`EMPTY_TOKEN`] for an entry that is no usable digest; [`DIGEST_COUNT`] for an
+/// empty or over-long list; [`DUPLICATE_DIGEST`] for a list naming one digest twice.
+pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'static str> {
+    if let Some(digest) = canonical_digest(settings)? {
+        return Ok(Some(Digests::one(digest)));
+    }
+    let Some(texts) = digest_list_text(settings) else {
+        return Ok(None);
+    };
+    if texts.is_empty() || texts.len() > MAX_DIGESTS {
+        return Err(DIGEST_COUNT);
+    }
+    let mut digests = Digests {
+        entries: [[0; 32]; MAX_DIGESTS],
+        len: 0,
+    };
+    for text in texts {
+        if !is_digest(text) {
+            return Err(NOT_A_DIGEST);
+        }
+        if text == EMPTY_TOKEN_SHA256 {
+            return Err(EMPTY_TOKEN);
+        }
+        let digest = digest_bytes(text);
+        if digests.as_slice().contains(&digest) {
+            return Err(DUPLICATE_DIGEST);
+        }
+        digests.entries[digests.len] = digest;
+        digests.len += 1;
+    }
+    Ok(Some(digests))
+}
+
+/// The texts of a list member's string entries, borrowed out of `settings`, when the document is
+/// exactly `{"sha256": ["<value>", ...]}` (JSON whitespace between tokens) and nothing else. As in
+/// [`digest_text`], a value is the text up to the next quote. Any other entry (a number, a nested
+/// list) leaves the document unmatched. More than [`MAX_DIGESTS`] + 1 entries are not collected.
+fn digest_list_text(settings: &[u8]) -> Option<Vec<&str>> {
+    let mut rest = std::str::from_utf8(settings)
+        .ok()?
+        .trim_start_matches(json_space)
+        .strip_prefix('{')?
+        .trim_start_matches(json_space)
+        .strip_prefix("\"sha256\"")?
+        .trim_start_matches(json_space)
+        .strip_prefix(':')?
+        .trim_start_matches(json_space)
+        .strip_prefix('[')?
+        .trim_start_matches(json_space);
+    let mut texts = Vec::new();
+    if let Some(after) = rest.strip_prefix(']') {
+        rest = after;
+    } else {
+        loop {
+            let (value, after) = rest.strip_prefix('"')?.split_once('"')?;
+            if texts.len() <= MAX_DIGESTS {
+                texts.push(value);
+            }
+            let after = after.trim_start_matches(json_space);
+            if let Some(after) = after.strip_prefix(']') {
+                rest = after;
+                break;
+            }
+            rest = after.strip_prefix(',')?.trim_start_matches(json_space);
+        }
+    }
+    rest.trim_start_matches(json_space)
+        .strip_prefix('}')?
+        .trim_start_matches(json_space)
+        .is_empty()
+        .then_some(texts)
+}
+
 /// JSON whitespace: the four characters RFC 8259 allows between tokens.
 const fn json_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
@@ -273,9 +407,10 @@ pub(crate) fn config_refusal(text: &'static str) -> Fail {
 /// Immutable: a reload carrying a rotated digest is a new `open`, the old instance serving until the
 /// swap, so no lock guards the digest. `Debug` is implemented by hand and never prints it.
 pub(crate) struct AdminTokens {
-    /// The digest this instance judges against.
-    digest: Sha256,
-    /// Whether `open` converted an older settings shape, so `settled` hands the canonical object back.
+    /// The digests this instance judges against.
+    digests: Digests,
+    /// Whether `open` converted an older settings shape (always a single digest), so `settled` hands
+    /// the canonical object back.
     converted: bool,
 }
 
@@ -289,9 +424,9 @@ impl Open for AdminTokens {
     /// The canonical object first, then [`migrate`]'s earlier shapes, converted.
     async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         config.with(
-            |settings| match canonical_digest(settings).map_err(config_refusal)? {
-                Some(digest) => Ok(Self {
-                    digest,
+            |settings| match canonical_digests(settings).map_err(config_refusal)? {
+                Some(digests) => Ok(Self {
+                    digests,
                     converted: false,
                 }),
                 None => migrate::convert(h, settings),
@@ -301,7 +436,7 @@ impl Open for AdminTokens {
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
         if self.converted {
-            settled::config(w, &canonical(&self.digest))
+            settled::config(w, &canonical(&self.digests.as_slice()[0]))
         } else {
             Ok(())
         }
@@ -311,7 +446,7 @@ impl Open for AdminTokens {
     /// but the deployment id: busbar 694764d34e, acb72dd8e2): an earlier shape is classified, never
     /// hashed, and a 1.5 `token` still written as a reference is a shape that will resolve.
     fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        match canonical_digest(config).map_err(config_refusal)? {
+        match canonical_digests(config).map_err(config_refusal)? {
             Some(_) => Ok(()),
             None => migrate::classify(config).map(|_| ()),
         }
@@ -322,14 +457,26 @@ impl Open for AdminTokens {
             .facts(auth::FB_OPERATOR)
             .schema(SETTINGS_SCHEMA)
             .ref_path("/token")
-            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER);
+            // Both names until E01 phase 2: the cohort engine reads only D_CRED_HEADER.
+            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER)
+            .item_pod_nested(
+                auth::tag::D_CARRIER,
+                &auth::CarrierRec {
+                    place: auth::CF_HEADER,
+                    flags: 0,
+                },
+                |carrier| {
+                    carrier.put_text(auth::tag::DC_FIELD, AUTHORIZATION_HEADER)?;
+                    carrier.put_text(auth::tag::DC_SCHEME, BEARER_SCHEME)
+                },
+            );
     }
 }
 
 impl Auth for AdminTokens {
     /// Every presented `authorization` line (for its Bearer) is put to the fold in one call, so the
     /// fold is the module's own: a Bearer sent on more than one line matches only if every copy
-    /// does. The line is declared `D_CRED_HEADER`, so core strips it upstream whatever the verdict.
+    /// does. The line is declared (`D_CRED_HEADER`, `D_CARRIER`), so core strips it upstream whatever the verdict.
     /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
     fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
         let lines = req.headers.get().iter();
@@ -341,7 +488,7 @@ impl Auth for AdminTokens {
                     None
                 })
             });
-        match judge(bearers, |token| token_matches(h, token, &self.digest)) {
+        match judge(bearers, |token| token_matches(h, token, &self.digests)) {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.

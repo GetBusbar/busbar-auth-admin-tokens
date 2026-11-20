@@ -231,7 +231,7 @@ pub(crate) fn convert(h: &Host, settings: &[u8]) -> Result<AdminTokens, Fail> {
     };
     h.log(level::INFO, report);
     Ok(AdminTokens {
-        digest,
+        digests: crate::Digests::one(digest),
         converted: true,
     })
 }
