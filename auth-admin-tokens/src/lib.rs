@@ -11,7 +11,7 @@
 //! ## One plugin, one `verify`
 //!
 //! [`AdminTokens`] implements the SDK's `Auth` kind trait (`verify` only: pure compute, no Need) and
-//! `Open`. It declares its credential line with `D_CRED_HEADER` and `D_CARRIER` (core strips it upstream whatever
+//! `Open`. It declares its credential line with `D_CARRIER` (core strips it upstream whatever
 //! the verdict, so the plugin names no strip of its own), declares `FB_OPERATOR` (the operator
 //! credential), and answers `ID_SUBJECT` `admin` with `F_CACHE_S` 0 (a compare against a value the
 //! operator can rotate is never worth caching). Core owns the verdict cache, the redaction and every
@@ -457,8 +457,7 @@ impl Open for AdminTokens {
             .facts(auth::FB_OPERATOR)
             .schema(SETTINGS_SCHEMA)
             .ref_path("/token")
-            // Both names until E01 phase 2: the cohort engine reads only D_CRED_HEADER.
-            .item_text(auth::tag::D_CRED_HEADER, AUTHORIZATION_HEADER)
+            // The credential line (D_CARRIER): core strips it upstream whatever the verdict.
             .item_pod_nested(
                 auth::tag::D_CARRIER,
                 &auth::CarrierRec {
@@ -476,7 +475,7 @@ impl Open for AdminTokens {
 impl Auth for AdminTokens {
     /// Every presented `authorization` line (for its Bearer) is put to the fold in one call, so the
     /// fold is the module's own: a Bearer sent on more than one line matches only if every copy
-    /// does. The line is declared (`D_CRED_HEADER`, `D_CARRIER`), so core strips it upstream whatever the verdict.
+    /// does. The line is declared (`D_CARRIER`), so core strips it upstream whatever the verdict.
     /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
     fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
         let lines = req.headers.get().iter();
