@@ -27,9 +27,10 @@ serde = { workspace = true }
 
 [dev-dependencies]
 busbar-plugin-test = { workspace = true }
-# Dev-only: the schema test validates the embedded schema against representative documents.
+# Dev-only: the schema test validates the embedded schema against representative documents. Its
+# serde_json is a transitive of this validator only (deny.toml DEP-3 wrapper row); this crate names
+# no serde_json, and the documents are written and read with sonic-rs.
 jsonschema = { workspace = true }
-serde_json = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tikv-jemallocator = { workspace = true }

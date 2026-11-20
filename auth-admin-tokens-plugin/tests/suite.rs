@@ -31,7 +31,7 @@ fn case<'a>(lines: &'a [Pair<'a>], expect: Expect<'a>) -> AuthCase<'a> {
     AuthCase {
         req: AuthIn {
             method: "GET",
-            path: "/admin/v1/pools",
+            path: "/x",
             query: "",
             authority: "admin.example",
             headers: lines,
@@ -233,4 +233,49 @@ fn settings_in_no_known_shape_are_refused() {
             MigrateExpect::Refused(busbar_plugin_abi::fail::refused::R_CONFIG),
         );
     }
+}
+
+/// E01 (1.6 names, phase 1): the image states its credential carriers by BOTH names until phase 2 retires
+/// D_CRED_HEADER (NEEDS AUTH-PLUGINS-SWITCH): `D_CARRIER`, which the loader reads as the instance's carriers, and
+/// `D_CRED_HEADER`, which an engine older than the cred_headers union still reads.
+#[test]
+fn the_image_states_its_carriers_as_d_carrier_and_d_cred_header() {
+    let harness = busbar_plugin_test::suites::harness::Harness::admit(&PLUGIN, FakeNeeds::new())
+        .expect("the image is admitted");
+    let port = harness
+        .open_auth("admin-tokens", SETTINGS)
+        .unwrap_or_else(|e| panic!("open refused the settings: {e:?}"));
+    let stated: Vec<(String, String, Option<String>, bool)> = port
+        .carriers()
+        .iter()
+        .map(|c| {
+            (
+                format!("{:?}", c.place),
+                c.field.to_string(),
+                c.scheme.as_deref().map(str::to_owned),
+                c.proof,
+            )
+        })
+        .collect();
+    let expected: &[(&str, Option<&str>)] = &[("authorization", Some("Bearer"))];
+    assert_eq!(
+        stated,
+        expected
+            .iter()
+            .map(|(field, scheme)| (
+                "Header".to_owned(),
+                (*field).to_owned(),
+                scheme.map(str::to_owned),
+                false
+            ))
+            .collect::<Vec<_>>(),
+        "D_CARRIER: one header carrier per credential line, no proof flag"
+    );
+    // D_CRED_HEADER is still stated: every carrier field is among the cred headers (the loader joins both names).
+    let cred: Vec<&str> = port.cred_headers().iter().map(|h| &**h).collect();
+    assert_eq!(
+        cred,
+        expected.iter().map(|(field, _)| *field).collect::<Vec<_>>(),
+        "the cred headers are exactly the carrier fields, once each"
+    );
 }

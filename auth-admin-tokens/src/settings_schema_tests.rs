@@ -6,11 +6,28 @@
 //! earlier shapes the schema admits are the ones `migrate` classifies.
 
 use super::*;
-use serde_json::{json, Value};
+use sonic_rs::json;
 
+/// Read `bytes` with sonic-rs into the validator's own document type (DEP-3: this crate names no
+/// other JSON crate; the type is inferred at the call). The plain sonic-rs deserializer is used,
+/// not `sonic_rs::from_str`: with sonic-rs's `arbitrary_precision` feature on, `from_str` hands a
+/// foreign visitor each number as a private one-entry map, which the validator's document type
+/// takes for an object, so `maxItems: 8` would no longer be an integer.
+fn read_document<'de, T: serde::Deserialize<'de>>(bytes: &'de [u8]) -> T {
+    let mut reader = sonic_rs::Deserializer::from_slice(bytes);
+    T::deserialize(&mut reader).expect("JSON document")
+}
+
+/// The embedded schema's validator.
 fn validator() -> jsonschema::Validator {
-    let schema: Value = serde_json::from_str(SETTINGS_SCHEMA).expect("schema JSON");
+    let schema = read_document(SETTINGS_SCHEMA.as_bytes());
     jsonschema::validator_for(&schema).expect("valid settings schema")
+}
+
+/// Whether the schema accepts `bytes`, read with sonic-rs into the validator's document type.
+fn schema_accepts(validator: &jsonschema::Validator, bytes: &[u8]) -> bool {
+    let instance = read_document(bytes);
+    validator.is_valid(&instance)
 }
 
 #[test]
@@ -32,12 +49,12 @@ fn the_schema_and_the_reader_agree_on_the_canonical_object() {
         (json!({"sha256": 1}), false),
         (json!({"sha256": null}), false),
     ] {
+        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
         assert_eq!(
-            validator.is_valid(&settings),
+            schema_accepts(&validator, &bytes),
             accepted,
             "schema: {settings}"
         );
-        let bytes = serde_json::to_vec(&settings).expect("settings JSON");
         let read = matches!(canonical_digest(&bytes), Ok(Some(_)));
         assert_eq!(read, accepted, "reader: {settings}");
     }
@@ -58,16 +75,48 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
         (json!("not-a-digest"), false),
         (json!({}), false),
         (json!([digest]), false),
-        (Value::Null, false),
+        (json!(null), false),
     ] {
+        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
         assert_eq!(
-            validator.is_valid(&settings),
+            schema_accepts(&validator, &bytes),
             accepted,
             "schema: {settings}"
         );
-        let bytes = serde_json::to_vec(&settings).expect("settings JSON");
         if accepted {
             assert!(migrate::classify(&bytes).is_ok(), "classify: {settings}");
         }
+    }
+}
+
+/// r3.1 §6 (DES-admin-token-migrate-remaining r3 §3 MR-P item 1): `sha256` is one digest or a list
+/// of 1 to 8 distinct digests, none the empty-token digest, and the reader agrees.
+#[test]
+fn the_schema_and_the_reader_agree_on_digest_lists() {
+    let validator = validator();
+    let one = "a".repeat(64);
+    let two = "b".repeat(64);
+    let eight: Vec<String> = (0..8).map(|i| format!("{i:x}").repeat(64)).collect();
+    let nine: Vec<String> = (0..9).map(|i| format!("{i:x}").repeat(64)).collect();
+    for (settings, accepted) in [
+        (json!({"sha256": [one]}), true),
+        (json!({"sha256": [one, two]}), true),
+        (json!({"sha256": eight}), true),
+        (json!({"sha256": nine}), false),
+        (json!({"sha256": []}), false),
+        (json!({"sha256": [one, one]}), false),
+        (json!({"sha256": [one, EMPTY_TOKEN_SHA256]}), false),
+        (json!({"sha256": [one, "A".repeat(64)]}), false),
+        (json!({"sha256": [one, 1]}), false),
+        (json!({"sha256": [[one]]}), false),
+    ] {
+        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
+        assert_eq!(
+            schema_accepts(&validator, &bytes),
+            accepted,
+            "schema: {settings}"
+        );
+        let read = matches!(canonical_digests(&bytes), Ok(Some(_)));
+        assert_eq!(read, accepted, "reader: {settings}");
     }
 }

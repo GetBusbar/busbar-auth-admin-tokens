@@ -1,16 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Admin token digest settings",
-  "description": "The settings document is an object holding the SHA-256 digest of the admin token as 64 lowercase hex characters, and nothing else. The digest of an empty token is refused. Configure a digest, never the token. Two earlier shapes are still read and converted to that object when the plugin opens: a bare digest string, and a 1.5 object holding the token itself (which may be written as a secret reference).",
+  "description": "The settings document is an object holding the SHA-256 digest of the admin token as 64 lowercase hex characters, or a list of 1 to 8 distinct such digests (any one of those tokens is accepted, so a token can be rotated without a gap), and nothing else. The digest of an empty token is refused. Configure digests, never the token. Two earlier shapes are still read and converted to that object when the plugin opens: a bare digest string, and a 1.5 object holding the token itself (which may be written as a secret reference).",
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "writeOnly": true,
+      "pattern": "^[0-9a-f]{64}$",
+      "not": { "const": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+    }
+  },
   "anyOf": [
     {
       "type": "object",
       "properties": {
         "sha256": {
-          "type": "string",
           "writeOnly": true,
-          "pattern": "^[0-9a-f]{64}$",
-          "not": { "const": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }
+          "oneOf": [
+            { "$ref": "#/$defs/digest" },
+            {
+              "type": "array",
+              "writeOnly": true,
+              "items": { "$ref": "#/$defs/digest" },
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true
+            }
+          ]
         }
       },
       "required": ["sha256"],
