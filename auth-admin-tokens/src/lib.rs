@@ -158,13 +158,7 @@ fn judge<'a>(bearers: impl Iterator<Item = &'a str>, matches: impl Fn(&str) -> b
 /// never matches.
 fn token_matches(h: &Host, token: &str, configured: &Digests) -> bool {
     match h.digest(Hash::Sha256, token.as_bytes()) {
-        Ok(digest) => {
-            let mut any = 0u8;
-            for entry in configured.as_slice() {
-                any |= std::hint::black_box(u8::from(digest.ct_eq(entry)));
-            }
-            std::hint::black_box(any) != 0
-        }
+        Ok(digest) => configured.matches_any(|entry| digest.ct_eq(entry)),
         Err(_) => false,
     }
 }
@@ -286,6 +280,15 @@ impl Digests {
     /// The configured digests, in configured order.
     pub(crate) fn as_slice(&self) -> &[Sha256] {
         &self.entries[..self.len]
+    }
+
+    /// Calls the predicate once per digest in configured order, including after a match.
+    fn matches_any(&self, mut matches: impl FnMut(&Sha256) -> bool) -> bool {
+        let mut any = 0u8;
+        for entry in self.as_slice() {
+            any |= std::hint::black_box(u8::from(matches(entry)));
+        }
+        std::hint::black_box(any) != 0
     }
 }
 

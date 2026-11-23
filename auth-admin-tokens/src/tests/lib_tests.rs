@@ -155,9 +155,7 @@ fn debug_never_prints_the_configured_digest() {
         digests: Digests::one(digest_bytes(SECRET_DIGEST)),
         converted: true,
     };
-    let shown = format!("{plugin:?}");
-    assert!(!shown.contains(SECRET_DIGEST), "{shown}");
-    assert!(!shown.contains("2bb8"), "{shown}");
+    assert_eq!(format!("{plugin:?}"), "AdminTokens { .. }");
 }
 
 /// A digest reads to the bytes it spells, and the canonical object written for those bytes is the
@@ -319,12 +317,10 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     }
 }
 
-/// r3.1 §6: with a digest list, a token matching any one entry is identified, a token matching none
-/// is refused, and every entry is compared (no short circuit).
 #[test]
-fn a_token_matching_any_configured_digest_is_identified() {
-    let first = digest_bytes(&"1".repeat(64));
-    let second = digest_bytes(&"2".repeat(64));
+fn matching_any_digest_visits_every_entry_in_configured_order() {
+    let first = [0x11; 32];
+    let second = [0x22; 32];
     let settings = format!(
         "{{\"sha256\": [\"{}\", \"{}\"]}}",
         "1".repeat(64),
@@ -333,38 +329,13 @@ fn a_token_matching_any_configured_digest_is_identified() {
     let digests = canonical_digests(settings.as_bytes())
         .expect("a list of two digests reads")
         .expect("the canonical object");
-    assert_eq!(digests.as_slice(), &[first, second][..]);
-    let compares = std::cell::Cell::new(0);
-    let matches = |token: &str| {
-        let mut any = false;
-        for entry in digests.as_slice() {
-            compares.set(compares.get() + 1);
-            any |= (token == "one" && *entry == first) | (token == "two" && *entry == second);
-        }
-        any
-    };
-    assert!(matches!(
-        judge(["one"].into_iter(), matches),
-        Verdict::Identity
-    ));
-    assert!(matches!(
-        judge(["two"].into_iter(), matches),
-        Verdict::Identity
-    ));
-    assert!(matches!(
-        judge(["three"].into_iter(), matches),
-        Verdict::Reject
-    ));
-    assert!(
-        matches!(
-            judge(["one", "two"].into_iter(), matches),
-            Verdict::Identity
-        ),
-        "each copy matches some configured digest"
-    );
-    assert_eq!(
-        compares.get(),
-        2 * 5,
-        "every copy is compared with every entry"
-    );
+    for (candidate, expected) in [(first, true), (second, true), ([0x33; 32], false)] {
+        let mut visited = Vec::new();
+        let matched = digests.matches_any(|entry| {
+            visited.push(*entry);
+            *entry == candidate
+        });
+        assert_eq!(matched, expected, "candidate {candidate:?}");
+        assert_eq!(visited, [first, second], "candidate {candidate:?}");
+    }
 }
