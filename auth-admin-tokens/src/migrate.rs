@@ -35,13 +35,12 @@ pub(crate) const TOKEN_REFERENCE: &str = "settings.token: the admin token is a s
                                the token";
 
 /// The refusal of an empty (or non-string) `token`.
-pub(crate) const TOKEN_EMPTY: &str =
-    "settings.token: a blank admin token is refused (the value is not echoed)";
+pub(crate) const TOKEN_EMPTY: &str = "settings.token: the admin token must be a nonempty string";
 
-/// The refusal of a bare string that is not a digest.
+/// The refusal of a malformed bare digest or the bare digest of the empty token.
 pub(crate) const BARE_NOT_A_DIGEST: &str = "settings: a bare string must be the admin token's \
-                               SHA-256 digest as 64 hex characters; set the object {\"sha256\": \
-                               \"<digest>\"} (the value is not echoed)";
+                               SHA-256 digest as 64 hex characters, excluding the digest of the \
+                               empty token. Set {\"sha256\": \"<digest>\"} with a valid lowercase digest";
 
 /// An earlier settings shape, read and not yet hashed.
 pub(crate) enum Older {
