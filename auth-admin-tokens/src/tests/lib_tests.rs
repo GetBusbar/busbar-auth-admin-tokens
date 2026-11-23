@@ -6,6 +6,8 @@
 //! host) is the SDK suite's, in `auth-admin-tokens-plugin/tests/suite.rs`.
 
 use super::*;
+use busbar_plugin_abi::fail::failed::{F_LIMIT, F_UNAVAILABLE};
+use busbar_plugin_abi::types::Status;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The digest of `secret` as the plugin holds it (SHA-256 of the bytes `secret`).
@@ -126,6 +128,37 @@ fn every_copy_is_compared_with_no_short_circuit() {
             is_secret(token)
         });
         assert_eq!(count.get(), compares, "compares for {bearers:?}");
+    }
+}
+
+#[test]
+fn digest_failure_remains_operational_after_all_copies() {
+    use CryptoErr::{Bad, Invalid, Limit, Rng, Unavailable};
+
+    let copies = ["first", "second", "third"];
+    for (comparisons, code) in [
+        ([Err(Unavailable), Ok(true), Ok(true)], F_UNAVAILABLE),
+        ([Ok(true), Ok(true), Err(Rng)], F_UNAVAILABLE),
+        ([Ok(false), Err(Invalid), Ok(true)], F_UNAVAILABLE),
+        ([Ok(true), Err(Limit), Ok(true)], F_LIMIT),
+        ([Err(Bad), Ok(false), Err(Limit)], F_UNAVAILABLE),
+        ([Err(Limit), Ok(false), Err(Unavailable)], F_LIMIT),
+    ] {
+        let mut visited = 0;
+        let result = judge(copies.into_iter(), |copy| {
+            assert_eq!(copy, copies[visited], "comparison order");
+            let comparison = comparisons[visited];
+            visited += 1;
+            comparison
+        });
+        assert_eq!(visited, copies.len(), "{comparisons:?}");
+        let error = result.expect_err("a failed digest must produce an operational error");
+        assert_eq!(error.status(), Status::FAILED, "{comparisons:?}");
+        assert_eq!(error.code(), code, "{comparisons:?}");
+        assert_eq!(
+            error.text(),
+            "admin token verification could not compute SHA-256"
+        );
     }
 }
 
