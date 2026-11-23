@@ -44,7 +44,8 @@ and on a configuration reload): the bare digest string this plugin took before t
 written as a literal string or as a secret reference (`{ env: .. }`, `{ file: .. }`; busbar resolves
 the reference before the plugin opens). The plugin hands the object back to busbar, which writes it
 to the configuration; if that write does not happen, the next open converts again. A reference that
-does not resolve is refused because there is no token to hash.
+does not resolve is refused because there is no token to hash. The plugin loads existing `sha256`
+objects directly, using the digests as supplied.
 
 Migration hashes every byte of the literal token. In 1.6, the Bearer parser consumes the full run
 of ASCII spaces after `Bearer`, so a leading ASCII space in a token becomes part of the separator.
@@ -59,8 +60,11 @@ with the corresponding digests.
 ```
 
 Reload busbar to accept both tokens, then switch clients to the new token. Once all clients have
-switched, remove the old digest and reload again. The new instance rejects the old token as soon
-as it takes over. Verdicts are never cached.
+switched, remove the old digest and reload again.
+
+For immediate rotation from a single digest, replace the digest string in `sha256` and reload once.
+With either method, the new instance rejects the old token as soon as it takes over with settings
+that omit the old digest. Verdicts are never cached.
 
 **Carrier.** The token is read off one line only: `Authorization: Bearer <token>` (scheme matched
 case-insensitively). Bearer is the only admin scheme in 1.6.0: the 1.5 `X-Admin-Token` header is
