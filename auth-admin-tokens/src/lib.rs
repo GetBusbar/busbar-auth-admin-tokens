@@ -31,7 +31,7 @@
 
 use busbar_plugin_abi::auth::{self, AuthReq};
 use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{settled, tag, Full, Out, Writer};
@@ -136,37 +136,36 @@ enum Verdict {
 /// every copy does. A credential presented and not matching is a wrong credential, whatever its
 /// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
 /// the next `admin_auth:` module.
-fn judge<'a>(bearers: impl Iterator<Item = &'a str>, matches: impl Fn(&str) -> bool) -> Verdict {
+fn judge<'a>(
+    bearers: impl Iterator<Item = &'a str>,
+    mut matches: impl FnMut(&str) -> Result<bool, CryptoErr>,
+) -> Result<Verdict, Fail> {
     let mut presented = false;
     let mut every = 1u8;
     for token in bearers {
         presented = true;
-        every &= std::hint::black_box(u8::from(matches(token)));
+        every &= std::hint::black_box(u8::from(matches(token).unwrap_or(false)));
     }
-    if !presented {
+    Ok(if !presented {
         Verdict::Pass
     } else if std::hint::black_box(every) != 0 {
         Verdict::Identity
     } else {
         Verdict::Reject
-    }
+    })
 }
 
 /// Whether `token` is one of the configured admin tokens: its SHA-256 digest (through the host's
 /// crypto), hashed once and compared in constant time with every configured digest, with no short
-/// circuit, so the work depends only on how many digests are configured. A host that cannot digest
-/// never matches.
-fn token_matches(h: &Host, token: &str, configured: &Digests) -> bool {
-    match h.digest(Hash::Sha256, token.as_bytes()) {
-        Ok(digest) => {
-            let mut any = 0u8;
-            for entry in configured.as_slice() {
-                any |= std::hint::black_box(u8::from(digest.ct_eq(entry)));
-            }
-            std::hint::black_box(any) != 0
-        }
-        Err(_) => false,
+/// circuit, so the work depends only on how many digests are configured. Returns the host error if
+/// the digest could not be computed.
+fn token_matches(h: &Host, token: &str, configured: &Digests) -> Result<bool, CryptoErr> {
+    let digest = h.digest(Hash::Sha256, token.as_bytes())?;
+    let mut any = 0u8;
+    for entry in configured.as_slice() {
+        any |= std::hint::black_box(u8::from(digest.ct_eq(entry)));
     }
+    Ok(std::hint::black_box(any) != 0)
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
@@ -487,7 +486,7 @@ impl Auth for AdminTokens {
                     None
                 })
             });
-        match judge(bearers, |token| token_matches(h, token, &self.digests)) {
+        match judge(bearers, |token| token_matches(h, token, &self.digests))? {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.

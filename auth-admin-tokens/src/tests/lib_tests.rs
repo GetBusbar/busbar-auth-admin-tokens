@@ -18,12 +18,12 @@ fn settings_of(d: &str) -> String {
 
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
 /// ([`token_matches`]) needs a host's digest and runs in the suite.
-fn is_secret(token: &str) -> bool {
-    token == "secret"
+fn is_secret(token: &str) -> Result<bool, CryptoErr> {
+    Ok(token == "secret")
 }
 /// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
-    judge(bearer.into_iter(), is_secret)
+    judge(bearer.into_iter(), is_secret).expect("the comparison succeeds")
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
         (&["secret", "wrong"][..], false),
         (&["wrong", "secret"][..], false),
     ] {
-        let verdict = judge(bearers.iter().copied(), is_secret);
+        let verdict = judge(bearers.iter().copied(), is_secret).expect("the comparisons succeed");
         let expected = if identifies {
             Verdict::Identity
         } else {
@@ -341,24 +341,24 @@ fn a_token_matching_any_configured_digest_is_identified() {
             compares.set(compares.get() + 1);
             any |= (token == "one" && *entry == first) | (token == "two" && *entry == second);
         }
-        any
+        Ok(any)
     };
     assert!(matches!(
         judge(["one"].into_iter(), matches),
-        Verdict::Identity
+        Ok(Verdict::Identity)
     ));
     assert!(matches!(
         judge(["two"].into_iter(), matches),
-        Verdict::Identity
+        Ok(Verdict::Identity)
     ));
     assert!(matches!(
         judge(["three"].into_iter(), matches),
-        Verdict::Reject
+        Ok(Verdict::Reject)
     ));
     assert!(
         matches!(
             judge(["one", "two"].into_iter(), matches),
-            Verdict::Identity
+            Ok(Verdict::Identity)
         ),
         "each copy matches some configured digest"
     );
