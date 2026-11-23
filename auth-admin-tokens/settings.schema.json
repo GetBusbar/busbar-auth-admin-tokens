@@ -43,7 +43,10 @@
     {
       "type": "string",
       "writeOnly": true,
-      "pattern": "^\\s*[0-9a-fA-F]{64}\\s*$"
+      "pattern": "^\\s*[0-9a-fA-F]{64}\\s*$",
+      "not": {
+        "pattern": "[eE]3[bB]0[cC]44298[fF][cC]1[cC]149[aA][fF][bB][fF]4[cC]8996[fF][bB]92427[aA][eE]41[eE]4649[bB]934[cC][aA]495991[bB]7852[bB]855"
+      }
     }
   ]
 }
