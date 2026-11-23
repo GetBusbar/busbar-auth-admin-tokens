@@ -165,9 +165,9 @@ fn token_matches(h: &Host, token: &str, configured: &Digests) -> bool {
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
 /// was given.
-pub(crate) const SETTINGS_SHAPE: &str = "settings: must be an object {\"sha256\": \"<64 lowercase \
-                                hex characters>\"}, the SHA-256 digest of the admin token and \
-                                nothing else (the value is not echoed)";
+pub(crate) const SETTINGS_SHAPE: &str = "settings: expected an object with a single sha256 field \
+                                containing one SHA-256 digest string or an array of 1 to 8 distinct \
+                                digests, each written as 64 lowercase hex characters";
 
 /// The refusal of a `sha256` that is not 64 lower-case hex characters. It never echoes what it was
 /// given.

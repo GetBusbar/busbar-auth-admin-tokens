@@ -7,7 +7,7 @@
 //! (`auth-admin-tokens-plugin/tests/suite.rs`).
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
-use crate::{digest_bytes, SETTINGS_SHAPE};
+use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
 use busbar_plugin_abi::fail::refused;
 
 const DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
@@ -85,4 +85,26 @@ fn settings_that_are_no_known_shape_are_refused_with_a_named_text() {
         assert_eq!(refusal.code(), refused::R_CONFIG, "{doc}");
         assert_eq!(refusal.text(), text, "{doc}");
     }
+}
+
+#[test]
+fn config_diagnostics_describe_supported_values() {
+    let empty_digest = format!("\"{EMPTY_TOKEN_SHA256}\"");
+    let refusal = classify(empty_digest.as_bytes()).unwrap_err();
+    assert!(
+        refusal.text().contains("empty token"),
+        "the bare digest refusal should explain that the empty token is excluded"
+    );
+
+    let refusal = classify(br#"{"token":null}"#).unwrap_err();
+    assert!(
+        refusal.text().contains("nonempty string"),
+        "the legacy token refusal should explain which string values are accepted"
+    );
+
+    let refusal = classify(b"null").unwrap_err();
+    assert!(
+        refusal.text().contains("1 to 8 distinct digests"),
+        "the settings refusal should describe the accepted digest array"
+    );
 }
