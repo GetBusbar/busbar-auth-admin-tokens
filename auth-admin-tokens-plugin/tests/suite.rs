@@ -210,6 +210,22 @@ fn a_literal_1_5_token_becomes_its_digest() {
     );
 }
 
+#[test]
+fn an_escaped_1_5_token_is_hashed_with_its_trailing_space() {
+    // The expected SHA-256 was computed independently from the bytes of b"fixture\"token ".
+    let expected =
+        br#"{"sha256":"ed2488dd75d2aadb31627f03761d98918951ceaa7ec6af7cf3a345912f607b66"}"#;
+    suites::migrate(
+        &PLUGIN,
+        br#"{"token":"fixture\"token "}"#,
+        FakeNeeds::new(),
+        MigrateExpect::Settled {
+            config: Some(expected),
+            core_cfg: &[],
+        },
+    );
+}
+
 /// A 1.5 `token` written as a secret reference arrives resolved (D_REF_PATH `/token`), so it
 /// converts like a literal.
 #[test]

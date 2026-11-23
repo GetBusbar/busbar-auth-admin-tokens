@@ -155,9 +155,7 @@ fn debug_never_prints_the_configured_digest() {
         digests: Digests::one(digest_bytes(SECRET_DIGEST)),
         converted: true,
     };
-    let shown = format!("{plugin:?}");
-    assert!(!shown.contains(SECRET_DIGEST), "{shown}");
-    assert!(!shown.contains("2bb8"), "{shown}");
+    assert_eq!(format!("{plugin:?}"), "AdminTokens { .. }");
 }
 
 /// A digest reads to the bytes it spells, and the canonical object written for those bytes is the
