@@ -66,13 +66,17 @@ absent and logged at info (never the value); another scheme is a silent absence.
 `Authorization` line a request repeats is read: the Bearer matches only if every presented copy
 does.
 
-**Verdicts.** Every presented copy is compared (constant time, over SHA-256 digests of the
-candidates), with no short circuit, so the timing does not reveal which copy matched.
-- A Bearer matching the digest: identity `admin` (the operator credential, full admin scope).
-- A credential presented and not matching, whatever its shape (a dotted, JWS-like token is not
-  special): `Reject`, terminal in the admin chain. A line read as absent (see Carrier) presents no
-  credential.
-- No credential presented: `Pass` (the chain denies if every module passes).
+**Verdicts.** The verifier hashes every presented copy and compares each successful SHA-256 digest
+in constant time. It evaluates every copy regardless of which ones match.
+
+- SHA-256 fails for any presented copy. The admin chain stops after the verifier processes every
+  copy, and the admin endpoint returns verifier unavailable (HTTP 503).
+- Every presented copy matches a configured digest. The verifier returns identity `admin` with full
+  admin scope.
+- Every copy hashes successfully and at least one fails to match a configured digest. The verifier
+  returns `Reject` and stops the admin chain, including for dotted, JWS-like tokens.
+- No credential presented. The verifier returns `Pass`, and the chain denies access if every module
+  passes. See Carrier for which lines count as absent.
 
 **Strips.** Whatever the verdict, the `authorization` line is named for the transport to strip: it
 is this module's credential line.

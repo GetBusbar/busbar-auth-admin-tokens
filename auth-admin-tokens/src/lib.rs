@@ -30,7 +30,7 @@
 #![deny(missing_docs)]
 
 use busbar_plugin_abi::auth::{self, AuthReq};
-use busbar_plugin_abi::fail::{refused, Fail};
+use busbar_plugin_abi::fail::{failed, refused, Fail};
 use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
@@ -127,24 +127,41 @@ enum Verdict {
 /// Judge every presented Bearer (`bearers`, off the `authorization` lines), asking `matches`
 /// ([`token_matches`] against the configured digest) of each as it is read: nothing is collected.
 ///
-/// Timing stance: every presented copy is compared, with no short circuit, and the results fold with
-/// bitwise-AND, so the count of compares depends only on how many lines were presented, never on
-/// which one matched. Candidates are SHA-256-hashed before the constant-time compare, so it runs
-/// over fixed-length digests and reveals neither the configured token's length nor a partial match.
+/// Timing stance: every presented copy is evaluated, with no short circuit. Successful comparisons
+/// fold with bitwise AND, so the count of compares does not depend on which copies match. Candidates
+/// are SHA-256-hashed before the constant-time compare, so it runs over fixed-length digests and
+/// reveals neither the configured token's length nor a partial match.
 ///
 /// No credential presented is `Pass`. The Bearer presented on more than one line matches only if
 /// every copy does. A credential presented and not matching is a wrong credential, whatever its
 /// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
-/// the next `admin_auth:` module.
+/// the next `admin_auth:` module. The first digest error takes precedence over any credential
+/// verdict after every copy has been evaluated.
 fn judge<'a>(
     bearers: impl Iterator<Item = &'a str>,
     mut matches: impl FnMut(&str) -> Result<bool, CryptoErr>,
 ) -> Result<Verdict, Fail> {
     let mut presented = false;
     let mut every = 1u8;
+    let mut digest_error = None;
     for token in bearers {
         presented = true;
-        every &= std::hint::black_box(u8::from(matches(token).unwrap_or(false)));
+        match matches(token) {
+            Ok(matched) => every &= std::hint::black_box(u8::from(matched)),
+            Err(error) => {
+                digest_error.get_or_insert(error);
+            }
+        }
+    }
+    if let Some(error) = digest_error {
+        let code = match error {
+            CryptoErr::Limit => failed::F_LIMIT,
+            _ => failed::F_UNAVAILABLE,
+        };
+        return Err(Fail::failed_because(
+            code,
+            "admin token verification could not compute SHA-256",
+        ));
     }
     Ok(if !presented {
         Verdict::Pass
