@@ -86,3 +86,44 @@ fn settings_that_are_no_known_shape_are_refused_with_a_named_text() {
         assert_eq!(refusal.text(), text, "{doc}");
     }
 }
+
+/// A 1.5 literal `token` that trims to empty (spaces, tabs, newlines, Unicode white space) is as blank
+/// as an empty one and is refused with the same text, as 1.5.5 refused it on boot and reload; a list
+/// in `token` is no literal and is refused too, whatever its entries.
+#[test]
+fn a_whitespace_only_literal_token_is_refused_as_blank() {
+    for doc in [
+        r#"{"token":""}"#,
+        r#"{"token":"   "}"#,
+        r#"{"token":"\t"}"#,
+        r#"{"token":"\n \t"}"#,
+        r#"{"token":"\r\n"}"#,
+        r#"{"token":"\u00a0\u2003\u3000"}"#,
+        r#"{"token":[""]}"#,
+        r#"{"token":["   "]}"#,
+        r#"{"token":["\n \t"]}"#,
+        r#"{"token":["a-usable-literal"]}"#,
+    ] {
+        let refusal = classify(doc.as_bytes()).unwrap_err();
+        assert_eq!(refusal.code(), refused::R_CONFIG, "{doc}");
+        assert_eq!(refusal.text(), TOKEN_EMPTY, "{doc}");
+    }
+}
+
+/// A usable literal is kept byte for byte: surrounding white space is part of the token, not trimmed.
+#[test]
+fn a_literal_token_with_content_is_still_accepted_unchanged() {
+    for (doc, want) in [
+        (format!("{{\"token\":\"{SECRET}\"}}"), SECRET.to_owned()),
+        (
+            format!("{{\"token\":\" \\t{SECRET}\\n\"}}"),
+            format!(" \t{SECRET}\n"),
+        ),
+        (r#"{"token":" x "}"#.to_owned(), " x ".to_owned()),
+    ] {
+        let Older::Literal(literal) = classify(doc.as_bytes()).unwrap() else {
+            panic!("expected a literal: {doc}");
+        };
+        assert_eq!(literal.as_slice(), want.as_bytes(), "{doc}");
+    }
+}
