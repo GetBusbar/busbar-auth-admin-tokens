@@ -220,6 +220,10 @@ fn the_canonical_object_is_current_and_nothing_is_handed_back() {
 fn settings_in_no_known_shape_are_refused() {
     for bag in [
         &br#"{"token":""}"#[..],
+        br#"{"token":"   "}"#,
+        br#"{"token":"\t"}"#,
+        br#"{"token":"\n \t"}"#,
+        br#"{"token":["   "]}"#,
         br#""not-a-digest""#,
         br#"{"sha256":"not-a-digest"}"#,
         br#"{"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#,
