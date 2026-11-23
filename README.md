@@ -17,12 +17,11 @@ First-party signed kind:auth plugin cdylib: the built-in admin-tokens admin-auth
 
 Configured under the `admin-tokens` module name (an `admin_auth:` chain entry).
 
-**Settings** are an object with one member, `sha256`: the lower-case SHA-256 hex digest of the admin
-token (exactly 64 lower-case hex characters). Anything else is refused with a diagnostic that never
-echoes the value: a document that is not that one-member object, a `sha256` that is not 64
-lower-case hex characters, and the digest of an empty token. Configure only the digest, never the
-raw token. A raw token that is itself 64 hex characters cannot be distinguished from a digest and is
-interpreted as one; hash it before configuration too.
+**Settings** are an object with one member, `sha256`. Set it to one SHA-256 digest string or an
+array of 1 to 8 distinct digest strings. Each digest is exactly 64 lowercase hex characters. The
+plugin rejects the digest of an empty token and reports invalid settings without echoing their
+values. Always hash the raw token before configuring it. If the token itself is 64 lowercase hex
+characters, the plugin would interpret that string as a digest.
 
 ```json
 { "sha256": "<SHA-256 hex digest of your generated admin token>" }
@@ -45,14 +44,23 @@ and on a configuration reload): the bare digest string this plugin took before t
 written as a literal string or as a secret reference (`{ env: .. }`, `{ file: .. }`; busbar resolves
 the reference before the plugin opens). The plugin hands the object back to busbar, which writes it
 to the configuration; if that write does not happen, the next open converts again. A reference that
-does not resolve is refused: there is no token to hash. Settings already in the object shape are
-left alone.
+does not resolve is refused because there is no token to hash.
 
-**Rotation.** To rotate the admin token, configure the new digest object: it takes effect when busbar opens
-the `admin-tokens` module with the new settings (at start-up, or on a configuration reload, which
-rebuilds the admin chain). There is no grace period: from the moment the new instance serves, the
-new token is accepted and the old one refused. Verdicts are never cached, so nothing remembers the
-old token.
+Migration hashes every byte of the literal token. In 1.6, the Bearer parser consumes the full run
+of ASCII spaces after `Bearer`, so a leading ASCII space in a token becomes part of the separator.
+If your 1.5 token starts with an ASCII space, rotate to a token you can send as Bearer, such as one
+generated above, while 1.5 is still serving.
+
+**Rotation.** Add the new digest alongside the old one. Replace the non-secret placeholders below
+with the corresponding digests.
+
+```json
+{ "sha256": ["<old token SHA-256 digest>", "<new token SHA-256 digest>"] }
+```
+
+Reload busbar to accept both tokens, then switch clients to the new token. Once all clients have
+switched, remove the old digest and reload again. The new instance rejects the old token as soon
+as it takes over. Verdicts are never cached.
 
 **Carrier.** The token is read off one line only: `Authorization: Bearer <token>` (scheme matched
 case-insensitively). Bearer is the only admin scheme in 1.6.0: the 1.5 `X-Admin-Token` header is
