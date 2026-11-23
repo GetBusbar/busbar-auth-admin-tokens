@@ -6,6 +6,8 @@
 //! host) is the SDK suite's, in `auth-admin-tokens-plugin/tests/suite.rs`.
 
 use super::*;
+use busbar_plugin_abi::fail::failed::{F_LIMIT, F_UNAVAILABLE};
+use busbar_plugin_abi::types::Status;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The digest of `secret` as the plugin holds it (SHA-256 of the bytes `secret`).
@@ -18,12 +20,12 @@ fn settings_of(d: &str) -> String {
 
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
 /// ([`token_matches`]) needs a host's digest and runs in the suite.
-fn is_secret(token: &str) -> bool {
-    token == "secret"
+fn is_secret(token: &str) -> Result<bool, CryptoErr> {
+    Ok(token == "secret")
 }
 /// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
-    judge(bearer.into_iter(), is_secret)
+    judge(bearer.into_iter(), is_secret).expect("the comparison succeeds")
 }
 
 #[test]
@@ -129,6 +131,37 @@ fn every_copy_is_compared_with_no_short_circuit() {
     }
 }
 
+#[test]
+fn digest_failure_remains_operational_after_all_copies() {
+    use CryptoErr::{Bad, Invalid, Limit, Rng, Unavailable};
+
+    let copies = ["first", "second", "third"];
+    for (comparisons, code) in [
+        ([Err(Unavailable), Ok(true), Ok(true)], F_UNAVAILABLE),
+        ([Ok(true), Ok(true), Err(Rng)], F_UNAVAILABLE),
+        ([Ok(false), Err(Invalid), Ok(true)], F_UNAVAILABLE),
+        ([Ok(true), Err(Limit), Ok(true)], F_LIMIT),
+        ([Err(Bad), Ok(false), Err(Limit)], F_UNAVAILABLE),
+        ([Err(Limit), Ok(false), Err(Unavailable)], F_LIMIT),
+    ] {
+        let mut visited = 0;
+        let result = judge(copies.into_iter(), |copy| {
+            assert_eq!(copy, copies[visited], "comparison order");
+            let comparison = comparisons[visited];
+            visited += 1;
+            comparison
+        });
+        assert_eq!(visited, copies.len(), "{comparisons:?}");
+        let error = result.expect_err("a failed digest must produce an operational error");
+        assert_eq!(error.status(), Status::FAILED, "{comparisons:?}");
+        assert_eq!(error.code(), code, "{comparisons:?}");
+        assert_eq!(
+            error.text(),
+            "admin token verification could not compute SHA-256"
+        );
+    }
+}
+
 /// The Bearer presented on more than one line matches only if every copy does: a wrong copy is a
 /// presented wrong credential, whichever copy comes first.
 #[test]
@@ -138,7 +171,7 @@ fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
         (&["secret", "wrong"][..], false),
         (&["wrong", "secret"][..], false),
     ] {
-        let verdict = judge(bearers.iter().copied(), is_secret);
+        let verdict = judge(bearers.iter().copied(), is_secret).expect("the comparisons succeed");
         let expected = if identifies {
             Verdict::Identity
         } else {
