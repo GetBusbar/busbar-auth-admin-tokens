@@ -39,7 +39,7 @@ fn previous(settings: &[u8]) -> Outcome {
         return Outcome::Reference;
     }
     match token.as_str() {
-        Some(text) if !text.is_empty() => Outcome::Literal(text.as_bytes().to_vec()),
+        Some(text) if !text.trim().is_empty() => Outcome::Literal(text.as_bytes().to_vec()),
         _ => Outcome::Refused(TOKEN_EMPTY.to_owned()),
     }
 }
@@ -69,6 +69,12 @@ fn actual_classifier_preserves_native_members_first_keys_shapes_and_full_documen
         br#"{"token":null} trailing"#,
         b"{\"token\":\"literal\",\"unknown\":\"\xff\"}",
         br#"{"token":""}"#,
+        br#"{"token":"   "}"#,
+        br#"{"token":"\t"}"#,
+        br#"{"token":"\n \t"}"#,
+        br#"{"token":"\u00a0\u2003"}"#,
+        br#"{"token":" x "}"#,
+        br#"{"token":["   "]}"#,
         br#"{"token":null}"#,
         br#"{"token":false}"#,
         br#"{"token":[]} "#,

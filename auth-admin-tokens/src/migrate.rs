@@ -34,8 +34,10 @@ pub(crate) const TOKEN_REFERENCE: &str = "settings.token: the admin token is a s
                                that did not resolve: set settings.sha256 to the SHA-256 digest of \
                                the token";
 
-/// The refusal of an empty (or non-string) `token`.
-pub(crate) const TOKEN_EMPTY: &str = "settings.token: the admin token must be a nonempty string";
+/// The refusal of an empty, whitespace-only, or non-string `token`. 1.5.5 refused a token that
+/// trimmed to empty on boot and reload.
+pub(crate) const TOKEN_EMPTY: &str = "settings.token: the admin token must be a nonempty string \
+                                     with at least one non-whitespace character";
 
 /// The refusal of a malformed bare digest or the bare digest of the empty token.
 pub(crate) const BARE_NOT_A_DIGEST: &str = "settings: a bare string must be the admin token's \
@@ -198,7 +200,9 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
     let mut selected = SecureVec::zeroed(raw.len());
     let literal: &str = sonic_rs::from_slice_borrowed(raw, &mut selected)
         .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
-    if literal.is_empty() {
+    // A literal that trims to empty is as blank as an empty one (1.5.5 refused both); the literal
+    // itself, not its trimmed form, is what a usable token hashes.
+    if literal.trim().is_empty() {
         Err(config_refusal(TOKEN_EMPTY))
     } else {
         Ok(Older::Literal(SecureVec::from(literal.as_bytes())))

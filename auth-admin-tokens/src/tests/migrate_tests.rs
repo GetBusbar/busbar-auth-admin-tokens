@@ -98,7 +98,9 @@ fn config_diagnostics_describe_supported_values() {
 
     let refusal = classify(br#"{"token":null}"#).unwrap_err();
     assert!(
-        refusal.text().contains("nonempty string"),
+        refusal
+            .text()
+            .contains("nonempty string with at least one non-whitespace character"),
         "the legacy token refusal should explain which string values are accepted"
     );
 
@@ -107,4 +109,45 @@ fn config_diagnostics_describe_supported_values() {
         refusal.text().contains("1 to 8 distinct digests"),
         "the settings refusal should describe the accepted digest array"
     );
+}
+
+/// A 1.5 literal `token` that trims to empty (spaces, tabs, newlines, Unicode white space) is as blank
+/// as an empty one and is refused with the same text, as 1.5.5 refused it on boot and reload; a list
+/// in `token` is no literal and is refused too, whatever its entries.
+#[test]
+fn a_whitespace_only_literal_token_is_refused_as_blank() {
+    for doc in [
+        r#"{"token":""}"#,
+        r#"{"token":"   "}"#,
+        r#"{"token":"\t"}"#,
+        r#"{"token":"\n \t"}"#,
+        r#"{"token":"\r\n"}"#,
+        r#"{"token":"\u00a0\u2003\u3000"}"#,
+        r#"{"token":[""]}"#,
+        r#"{"token":["   "]}"#,
+        r#"{"token":["\n \t"]}"#,
+        r#"{"token":["a-usable-literal"]}"#,
+    ] {
+        let refusal = classify(doc.as_bytes()).unwrap_err();
+        assert_eq!(refusal.code(), refused::R_CONFIG, "{doc}");
+        assert_eq!(refusal.text(), TOKEN_EMPTY, "{doc}");
+    }
+}
+
+/// A usable literal is kept byte for byte: surrounding white space is part of the token, not trimmed.
+#[test]
+fn a_literal_token_with_content_is_still_accepted_unchanged() {
+    for (doc, want) in [
+        (format!("{{\"token\":\"{SECRET}\"}}"), SECRET.to_owned()),
+        (
+            format!("{{\"token\":\" \\t{SECRET}\\n\"}}"),
+            format!(" \t{SECRET}\n"),
+        ),
+        (r#"{"token":" x "}"#.to_owned(), " x ".to_owned()),
+    ] {
+        let Older::Literal(literal) = classify(doc.as_bytes()).unwrap() else {
+            panic!("expected a literal: {doc}");
+        };
+        assert_eq!(literal.as_slice(), want.as_bytes(), "{doc}");
+    }
 }
