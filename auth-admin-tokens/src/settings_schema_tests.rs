@@ -89,6 +89,39 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
     }
 }
 
+/// A 1.5 `token` that trims to empty (Rust's Unicode whitespace) is refused by both the schema and
+/// `classify`; one holding any other character is admitted by both, its whitespace kept.
+#[test]
+fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
+    let validator = validator();
+    for (token, accepted) in [
+        (" ", false),
+        ("   ", false),
+        ("\t\n\r", false),
+        ("\u{b}\u{c}", false),
+        ("\u{85}\u{a0}\u{1680}", false),
+        ("\u{2000}\u{200a}\u{2028}\u{2029}", false),
+        ("\u{202f}\u{205f}\u{3000}", false),
+        (" x ", true),
+        ("\tx", true),
+        ("\u{feff}", true),
+        ("\u{200b}", true),
+        ("operator-token", true),
+    ] {
+        let bytes = sonic_rs::to_vec(&json!({ "token": token })).expect("settings JSON");
+        assert_eq!(
+            schema_accepts(&validator, &bytes),
+            accepted,
+            "schema: {token:?}"
+        );
+        assert_eq!(
+            migrate::classify(&bytes).is_ok(),
+            accepted,
+            "classify: {token:?}"
+        );
+    }
+}
+
 #[test]
 fn admin_schema_refuses_empty_legacy_digest() {
     let validator = validator();

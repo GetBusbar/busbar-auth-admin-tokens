@@ -15,7 +15,12 @@ fn the_crate_declares_and_names_no_second_json_crate() {
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the crate manifest");
     let declared: Vec<&str> = manifest
         .lines()
-        .filter(|line| line.trim_start().starts_with(BANNED))
+        // Any mention outside a comment: a dependency key, or a renamed one's `package = ".."`.
+        .filter(|line| {
+            line.split_once('#')
+                .map_or(*line, |(code, _)| code)
+                .contains(BANNED)
+        })
         .collect();
     assert!(
         declared.is_empty(),

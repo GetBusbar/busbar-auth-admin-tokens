@@ -225,6 +225,40 @@ fn the_object_reads_the_same_wherever_json_allows_whitespace() {
     }
 }
 
+/// A digest list reads the same wherever JSON allows whitespace (a pretty-printed rotation overlap),
+/// and a list that is not well-formed JSON is not the canonical object.
+#[test]
+fn the_digest_list_reads_the_same_wherever_json_allows_whitespace() {
+    let (a, b) = (SECRET_DIGEST, "1".repeat(64));
+    let read = |settings: &str| {
+        canonical_digests(settings.as_bytes()).map(|d| d.map(|d| d.as_slice().to_vec()))
+    };
+    let want = Ok(Some(vec![digest_bytes(a), digest_bytes(&b)]));
+    for settings in [
+        format!("{{\"sha256\":[\"{a}\",\"{b}\"]}}"),
+        format!("{{\"sha256\": [ \"{a}\" , \"{b}\" ] }}"),
+        format!("{{\n\t\"sha256\": [\n\t\t\"{a}\",\n\t\t\"{b}\"\n\t]\n}}\n"),
+        format!(" \r\n{{\"sha256\"\r\n:\r\n[\r\n\"{a}\"\r\n,\r\n\"{b}\"\r\n]\r\n}}\r\n"),
+    ] {
+        assert_eq!(read(&settings), want, "{settings:?}");
+    }
+    for settings in [
+        format!("{{\"sha256\":[\"{a}\",\"{b}\",]}}"),
+        format!("{{\"sha256\":[\"{a}\" \"{b}\"]}}"),
+        format!("{{\"sha256\":[\"{a}\",\"{b}\""),
+        format!("{{\"sha256\":[\"{a}\",\"{b}\"}}"),
+        format!("{{\"sha256\":[\"{a}\",\"{b}\"]}} x"),
+        format!("{{\"sha256\":[\"{a}\",\"{b}\"],}}"),
+        format!("{{\"sha256\":[,\"{a}\"]}}"),
+        format!("{{\"sha256\":[\"{a}\",{b}]}}"),
+    ] {
+        assert_eq!(read(&settings), Ok(None), "{settings:?}");
+    }
+    let mut not_utf8 = format!("{{\"sha256\":[\"{a}\",\"{b}\"]}}").into_bytes();
+    not_utf8[13] = 0xff;
+    assert!(matches!(canonical_digests(&not_utf8), Ok(None)));
+}
+
 /// The canonical object holding a value that is no digest is refused as such (never echoed), and the
 /// digest of an empty token is refused.
 #[test]

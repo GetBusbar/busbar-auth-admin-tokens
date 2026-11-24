@@ -35,7 +35,12 @@
     {
       "type": "object",
       "properties": {
-        "token": { "type": "string", "minLength": 1, "writeOnly": true }
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "[^\t\n\u000b\f\r \u0085   -     　]",
+          "writeOnly": true
+        }
       },
       "required": ["token"],
       "additionalProperties": false

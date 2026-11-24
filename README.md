@@ -82,7 +82,9 @@ does.
 in constant time. It evaluates every copy regardless of which ones match.
 
 - SHA-256 fails for any presented copy. The admin chain stops after the verifier processes every
-  copy, and the admin endpoint returns verifier unavailable (HTTP 503).
+  copy, and the verifier fails the call with the first digest error: a host limit refusal is
+  reported as a limit failure (`F_LIMIT`), and any other digest error as verifier unavailable
+  (`F_UNAVAILABLE`, HTTP 503).
 - Every presented copy matches a configured digest. The verifier returns identity `admin` with full
   admin scope.
 - Every copy hashes successfully and at least one fails to match a configured digest. The verifier

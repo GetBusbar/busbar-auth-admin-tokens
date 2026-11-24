@@ -75,7 +75,9 @@ pub(crate) const DIGEST_HEX_LEN: usize = 64;
 pub(crate) type Sha256 = [u8; 32];
 
 /// JSON Schema for the settings document, embedded in the describe answer. It covers every shape
-/// `check` accepts (the canonical object and the older ones `open` converts).
+/// `open` takes: the canonical object and the older ones `open` converts, with a 1.5 `token` as the
+/// string its reference resolves to. `check` also accepts a `token` still written as a reference
+/// object, which the schema does not describe.
 const SETTINGS_SCHEMA: &str = include_str!("../settings.schema.json");
 
 /// A field value as header text (as `HeaderValue::to_str`): visible ASCII, space or tab; any other
@@ -104,7 +106,7 @@ const NO_TOKEN: &str = "admin token line authorization carries no token and is r
 fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
     let text = header_text(value).ok_or(NOT_TEXT)?;
     let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
-    if !scheme.eq_ignore_ascii_case("bearer") {
+    if !scheme.eq_ignore_ascii_case(BEARER_SCHEME) {
         return Ok(None);
     }
     match rest.trim_start_matches(' ') {
