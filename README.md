@@ -73,7 +73,8 @@ one or more ASCII spaces, as RFC 6750 §2.1 specifies: `Bearer <token>` and `Bea
 the same token. Only that separator run is consumed; subsequent token bytes are preserved. A leading
 space leaves no scheme and a tab is no separator. Trailing whitespace or whitespace within a token
 remains part of the credential. This corrects 1.5.5's first-single-space Bearer parser in 1.6.0. A
-line that is not header text (visible ASCII, space or tab) or a Bearer with no token is read as
+line that is not header text (visible ASCII, space or tab) or a Bearer with no token (nothing, or
+only spaces and tabs, after the separator) is read as
 absent and logged at info (never the value); another scheme is a silent absence. Every
 `Authorization` line a request repeats is read: the Bearer matches only if every presented copy
 does.

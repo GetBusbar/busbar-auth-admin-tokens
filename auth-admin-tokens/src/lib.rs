@@ -102,17 +102,19 @@ const NO_TOKEN: &str = "admin token line authorization carries no token and is r
 /// scheme's separator, one or more ASCII spaces (RFC 6750 §2.1), consumed as a run; every token byte
 /// after it is preserved. A tab is not a separator, and a leading space leaves the scheme empty.
 /// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
-/// the log: a value that is not header text, or a Bearer with no token.
+/// the log: a value that is not header text, or a Bearer with no token. A token of only spaces and
+/// tabs (the only whitespace header text holds) is blank: no token, never compared.
 fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
     let text = header_text(value).ok_or(NOT_TEXT)?;
     let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
     if !scheme.eq_ignore_ascii_case(BEARER_SCHEME) {
         return Ok(None);
     }
-    match rest.trim_start_matches(' ') {
-        "" => Err(NO_TOKEN),
-        token => Ok(Some(token)),
+    let token = rest.trim_start_matches(' ');
+    if token.bytes().all(|b| b == b' ' || b == b'\t') {
+        return Err(NO_TOKEN);
     }
+    Ok(Some(token))
 }
 
 /// What the fold decides.
