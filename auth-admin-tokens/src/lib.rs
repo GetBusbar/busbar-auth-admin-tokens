@@ -68,11 +68,14 @@ pub(crate) const AUTHORIZATION_HEADER: &str = "authorization";
 /// The scheme word the `authorization` line's value starts with (the carrier's DC_SCHEME).
 const BEARER_SCHEME: &str = "Bearer";
 
+/// The length of a SHA-256 digest in bytes.
+const DIGEST_BYTE_LEN: usize = 32;
+
 /// The length of a SHA-256 digest in hex.
-pub(crate) const DIGEST_HEX_LEN: usize = 64;
+pub(crate) const DIGEST_HEX_LEN: usize = DIGEST_BYTE_LEN * 2;
 
 /// A SHA-256 digest as bytes: the configured digest, and what each presented token hashes to.
-pub(crate) type Sha256 = [u8; 32];
+pub(crate) type Sha256 = [u8; DIGEST_BYTE_LEN];
 
 /// JSON Schema for the settings document, embedded in the describe answer. It covers every shape
 /// `check` accepts (the canonical object and the older ones `open` converts).
@@ -200,7 +203,7 @@ pub(crate) fn is_digest(text: &str) -> bool {
 /// The digest bytes of 64 hex characters the caller has already checked ([`is_digest`], or the bare
 /// string's either-case check in [`migrate`]).
 fn digest_bytes(text: &str) -> Sha256 {
-    let mut out = [0u8; 32];
+    let mut out = Sha256::default();
     for (byte, pair) in out.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
         *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
     }
@@ -217,13 +220,26 @@ const fn nibble(c: u8) -> u8 {
     }
 }
 
+const CANONICAL_PREFIX: &[u8] = b"{\"sha256\":\"";
+const CANONICAL_SUFFIX: &[u8] = b"\"}";
+const CANONICAL_LEN: usize = CANONICAL_PREFIX.len() + DIGEST_HEX_LEN + CANONICAL_SUFFIX.len();
+
 /// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`, built
 /// on the stack.
-fn canonical(digest: &Sha256) -> [u8; 77] {
+fn canonical(digest: &Sha256) -> [u8; CANONICAL_LEN] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut object =
-        *b"{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
-    for (pair, &b) in object[11..75].as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+    const VALUE_START: usize = CANONICAL_PREFIX.len();
+    const VALUE_END: usize = VALUE_START + DIGEST_HEX_LEN;
+    let mut object = const {
+        let mut bytes = [0; CANONICAL_LEN];
+        let (prefix, rest) = bytes.split_at_mut(VALUE_START);
+        let (_, suffix) = rest.split_at_mut(DIGEST_HEX_LEN);
+        prefix.copy_from_slice(CANONICAL_PREFIX);
+        suffix.copy_from_slice(CANONICAL_SUFFIX);
+        bytes
+    };
+    let value = &mut object[VALUE_START..VALUE_END];
+    for (pair, &b) in value.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
         *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
     object
@@ -263,11 +279,17 @@ pub(crate) struct Digests {
 }
 
 impl Digests {
+    const EMPTY: Self = Self {
+        entries: [[0; DIGEST_BYTE_LEN]; MAX_DIGESTS],
+        len: 0,
+    };
+
     /// The one digest `digest`.
     pub(crate) fn one(digest: Sha256) -> Self {
-        let mut entries = [[0; 32]; MAX_DIGESTS];
-        entries[0] = digest;
-        Digests { entries, len: 1 }
+        let mut digests = Self::EMPTY;
+        digests.entries[0] = digest;
+        digests.len = 1;
+        digests
     }
 
     /// The configured digests, in configured order.
@@ -299,10 +321,7 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
     if !(1..=MAX_DIGESTS).contains(&len) {
         return Err(DIGEST_COUNT);
     }
-    let mut digests = Digests {
-        entries: [[0; 32]; MAX_DIGESTS],
-        len: 0,
-    };
+    let mut digests = Digests::EMPTY;
     for &text in &texts[..len] {
         let digest = parse_digest(text)?;
         if digests.as_slice().contains(&digest) {

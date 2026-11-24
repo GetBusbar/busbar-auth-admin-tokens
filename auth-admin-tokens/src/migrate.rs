@@ -173,15 +173,13 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
     let token = match shape {
         EarlierShape::Bare(text) => {
             let text = text.trim();
-            if text.len() != DIGEST_HEX_LEN || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if text.len() != DIGEST_HEX_LEN
+                || !text.bytes().all(|b| b.is_ascii_hexdigit())
+                || text.eq_ignore_ascii_case(EMPTY_TOKEN_SHA256)
+            {
                 return Err(config_refusal(BARE_NOT_A_DIGEST));
             }
-            let digest = digest_bytes(text);
-            return if digest == digest_bytes(EMPTY_TOKEN_SHA256) {
-                Err(config_refusal(BARE_NOT_A_DIGEST))
-            } else {
-                Ok(Older::Digest(digest))
-            };
+            return Ok(Older::Digest(digest_bytes(text)));
         }
         EarlierShape::Object {
             members: 1,
@@ -189,11 +187,10 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
         } => token,
         _ => return Err(config_refusal(SETTINGS_SHAPE)),
     };
-    if token.kind() == JsonType::Object {
-        return Ok(Older::Reference);
-    }
-    if token.kind() != JsonType::String {
-        return Err(config_refusal(TOKEN_EMPTY));
+    match token.kind() {
+        JsonType::Object => return Ok(Older::Reference),
+        JsonType::String => {}
+        _ => return Err(config_refusal(TOKEN_EMPTY)),
     }
     let raw = token.as_json().as_bytes();
     let mut selected = SecureVec::zeroed(raw.len());
@@ -219,7 +216,7 @@ pub(crate) fn convert(h: &Host, settings: &[u8]) -> Result<AdminTokens, Fail> {
         ),
         Older::Literal(token) => {
             let hashed = h.digest(Hash::Sha256, token.as_slice())?;
-            let mut digest = [0u8; 32];
+            let mut digest = Sha256::default();
             digest.copy_from_slice(hashed.as_slice());
             (
                 digest,
