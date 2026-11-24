@@ -39,7 +39,7 @@ fn previous(settings: &[u8]) -> Outcome {
         return Outcome::Reference;
     }
     match token.as_str() {
-        Some(text) if !text.is_empty() => Outcome::Literal(text.as_bytes().to_vec()),
+        Some(text) if !text.trim().is_empty() => Outcome::Literal(text.as_bytes().to_vec()),
         _ => Outcome::Refused(TOKEN_EMPTY.to_owned()),
     }
 }
@@ -69,6 +69,12 @@ fn actual_classifier_preserves_native_members_first_keys_shapes_and_full_documen
         br#"{"token":null} trailing"#,
         b"{\"token\":\"literal\",\"unknown\":\"\xff\"}",
         br#"{"token":""}"#,
+        br#"{"token":"   "}"#,
+        br#"{"token":"\t"}"#,
+        br#"{"token":"\n \t"}"#,
+        br#"{"token":"\u00a0\u2003"}"#,
+        br#"{"token":" x "}"#,
+        br#"{"token":["   "]}"#,
         br#"{"token":null}"#,
         br#"{"token":false}"#,
         br#"{"token":[]} "#,
@@ -198,15 +204,22 @@ fn actual_classifier_retires_plain_and_escaped_native_scratch_and_literal_owners
 #[test]
 fn actual_classifier_literal_is_wiped_on_unwind() {
     use busbar_plugin_test::canary_scan::WipeProof;
+
+    struct LiteralUnwind;
+
     let proof = WipeProof::new_text();
     let token = canary(&proof);
     let input = document(&token, br#"{"token":""#, br#""}"#, true);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let classified = classify(&input).expect("valid literal");
-        std::hint::black_box(&classified);
-        panic!("static classifier unwind probe");
+        let Ok(Older::Literal(literal)) = classify(&input) else {
+            panic!("the fixture must classify as a literal");
+        };
+        assert!(literal.as_slice() == token.as_slice(), "literal differs");
+        std::hint::black_box(&literal);
+        std::panic::panic_any(LiteralUnwind);
     }));
-    assert!(result.is_err());
+    let payload = result.expect_err("the classifier unwind probe must panic");
+    assert!(payload.is::<LiteralUnwind>(), "unexpected classifier panic");
     drop(input);
     drop(token);
     proof.assert_absent("actual admin classifier unwind");

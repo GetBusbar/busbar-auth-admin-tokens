@@ -89,6 +89,48 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
     }
 }
 
+#[test]
+fn admin_schema_refuses_empty_legacy_digest() {
+    let validator = validator();
+    let (first_half, second_half) = EMPTY_TOKEN_SHA256.split_at(DIGEST_HEX_LEN / 2);
+    let neighbor = format!("{}4", &EMPTY_TOKEN_SHA256[..DIGEST_HEX_LEN - 1]);
+    for (label, digest, accepted) in [
+        ("ordinary digest", "a".repeat(DIGEST_HEX_LEN), true),
+        (
+            "padded one-nibble neighbor",
+            format!(" {}\n", neighbor.to_ascii_uppercase()),
+            true,
+        ),
+        (
+            "lowercase empty digest",
+            EMPTY_TOKEN_SHA256.to_owned(),
+            false,
+        ),
+        (
+            "padded mixed-case empty digest",
+            format!(" \t{}{second_half}\r\n", first_half.to_ascii_uppercase()),
+            false,
+        ),
+        (
+            "padded uppercase empty digest",
+            format!(" {}\n", EMPTY_TOKEN_SHA256.to_ascii_uppercase()),
+            false,
+        ),
+    ] {
+        let bytes = sonic_rs::to_vec(&digest).expect("settings JSON");
+        assert_eq!(
+            migrate::classify(&bytes).is_ok(),
+            accepted,
+            "classify: {label}"
+        );
+        assert_eq!(
+            schema_accepts(&validator, &bytes),
+            accepted,
+            "schema: {label}"
+        );
+    }
+}
+
 /// r3.1 §6 (DES-admin-token-migrate-remaining r3 §3 MR-P item 1): `sha256` is one digest or a list
 /// of 1 to 8 distinct digests, none the empty-token digest, and the reader agrees.
 #[test]

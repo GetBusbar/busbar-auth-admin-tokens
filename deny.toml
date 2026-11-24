@@ -216,21 +216,11 @@ deny = [
 # duplicate semver lines emit only exact versions currently locked by this plugin.
 skip = [
     { crate = "base64@0.23", reason = "pem 4 via rcgen (busbar-crypto-backend tls), as busbar core's deny.toml skips it; base64 0.22 comes from busbar-contract and serde-saphyr" },
-    { crate = "block-buffer@0.10.4", reason = "busbar's own lock holds this duplicate" },
-    { crate = "block-buffer@0.12.1", reason = "busbar's own lock holds this duplicate" },
-    { crate = "cpufeatures@0.2.17", reason = "busbar's own lock holds this duplicate" },
-    { crate = "cpufeatures@0.3.0", reason = "busbar's own lock holds this duplicate" },
-    { crate = "crypto-common@0.1.7", reason = "busbar's own lock holds this duplicate" },
-    { crate = "crypto-common@0.2.2", reason = "busbar's own lock holds this duplicate" },
-    { crate = "digest@0.10.7", reason = "busbar's own lock holds this duplicate" },
-    { crate = "digest@0.11.3", reason = "busbar's own lock holds this duplicate" },
     { crate = "getrandom@0.2.17", reason = "busbar's own lock holds this duplicate" },
     { crate = "getrandom@0.3.4", reason = "busbar's own lock holds this duplicate" },
     { crate = "getrandom@0.4.3", reason = "busbar's own lock holds this duplicate" },
     { crate = "r-efi@5.3.0", reason = "busbar's own lock holds this duplicate" },
     { crate = "r-efi@6.0.0", reason = "busbar's own lock holds this duplicate" },
-    { crate = "sha2@0.10.9", reason = "busbar's own lock holds this duplicate" },
-    { crate = "sha2@0.11.1", reason = "busbar's own lock holds this duplicate" },
     { crate = "syn@2.0.117", reason = "busbar's own lock holds this duplicate" },
     { crate = "syn@3.0.3", reason = "busbar's own lock holds this duplicate" },
     { crate = "windows-sys@0.52.0", reason = "busbar's own lock holds this duplicate" },
@@ -255,10 +245,8 @@ allow-git = [
     # the root/dist [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/serde-saphyr",
     "https://github.com/MattJackson/granit-parser",
-    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers, and the
-    # canonical-JSON formatter with serde_json optional; offered upstream. Exact revisions in the
+    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers; offered upstream. Exact revisions in the
     # root/dist [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/sonic-rs",
-    "https://github.com/MattJackson/olpc-cjson",
     # END RENDERED by `busbar-release plugin heal`
 ]

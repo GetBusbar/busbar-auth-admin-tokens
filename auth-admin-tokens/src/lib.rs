@@ -30,8 +30,8 @@
 #![deny(missing_docs)]
 
 use busbar_plugin_abi::auth::{self, AuthReq};
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::fail::{failed, refused, Fail};
+use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{settled, tag, Full, Out, Writer};
@@ -68,14 +68,11 @@ pub(crate) const AUTHORIZATION_HEADER: &str = "authorization";
 /// The scheme word the `authorization` line's value starts with (the carrier's DC_SCHEME).
 const BEARER_SCHEME: &str = "Bearer";
 
-/// The length of a SHA-256 digest in bytes.
-const DIGEST_BYTE_LEN: usize = 32;
-
 /// The length of a SHA-256 digest in hex.
-pub(crate) const DIGEST_HEX_LEN: usize = DIGEST_BYTE_LEN * 2;
+pub(crate) const DIGEST_HEX_LEN: usize = 64;
 
 /// A SHA-256 digest as bytes: the configured digest, and what each presented token hashes to.
-pub(crate) type Sha256 = [u8; DIGEST_BYTE_LEN];
+pub(crate) type Sha256 = [u8; 32];
 
 /// JSON Schema for the settings document, embedded in the describe answer. It covers every shape
 /// `check` accepts (the canonical object and the older ones `open` converts).
@@ -83,10 +80,14 @@ const SETTINGS_SCHEMA: &str = include_str!("../settings.schema.json");
 
 /// A field value as header text (as `HeaderValue::to_str`): visible ASCII, space or tab; any other
 /// byte makes the value no text at all.
-fn is_header_text(value: &[u8]) -> bool {
-    value
+fn header_text(value: &[u8]) -> Option<&str> {
+    if !value
         .iter()
         .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b))
+    {
+        return None;
+    }
+    std::str::from_utf8(value).ok()
 }
 
 /// The log line for an `authorization` value that is not header text (never the value).
@@ -100,20 +101,16 @@ const NO_TOKEN: &str = "admin token line authorization carries no token and is r
 /// after it is preserved. A tab is not a separator, and a leading space leaves the scheme empty.
 /// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
 /// the log: a value that is not header text, or a Bearer with no token.
-fn bearer_line(value: &[u8]) -> Result<Option<&[u8]>, &'static str> {
-    if !is_header_text(value) {
-        return Err(NOT_TEXT);
-    }
-    let Some((scheme, rest)) = value.split_at_checked(BEARER_SCHEME.len()) else {
-        return Ok(None);
-    };
-    if !scheme.eq_ignore_ascii_case(BEARER_SCHEME.as_bytes())
-        || !(rest.is_empty() || rest.starts_with(b" "))
-    {
+fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
+    let text = header_text(value).ok_or(NOT_TEXT)?;
+    let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
+    if !scheme.eq_ignore_ascii_case("bearer") {
         return Ok(None);
     }
-    let start = rest.iter().position(|&b| b != b' ').ok_or(NO_TOKEN)?;
-    Ok(Some(&rest[start..]))
+    match rest.trim_start_matches(' ') {
+        "" => Err(NO_TOKEN),
+        token => Ok(Some(token)),
+    }
 }
 
 /// What the fold decides.
@@ -130,53 +127,65 @@ enum Verdict {
 /// Judge every presented Bearer (`bearers`, off the `authorization` lines), asking `matches`
 /// ([`token_matches`] against the configured digest) of each as it is read: nothing is collected.
 ///
-/// Timing stance: every presented copy is compared, with no short circuit, and the results fold with
-/// bitwise-AND, so the count of compares depends only on how many lines were presented, never on
-/// which one matched. Candidates are SHA-256-hashed before the constant-time compare, so it runs
-/// over fixed-length digests and reveals neither the configured token's length nor a partial match.
+/// Timing stance: every presented copy is evaluated, with no short circuit. Successful comparisons
+/// fold with bitwise AND, so the count of compares does not depend on which copies match. Candidates
+/// are SHA-256-hashed before the constant-time compare, so it runs over fixed-length digests and
+/// reveals neither the configured token's length nor a partial match.
 ///
 /// No credential presented is `Pass`. The Bearer presented on more than one line matches only if
 /// every copy does. A credential presented and not matching is a wrong credential, whatever its
 /// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
-/// the next `admin_auth:` module.
-fn judge<'a>(bearers: impl Iterator<Item = &'a [u8]>, matches: impl Fn(&[u8]) -> bool) -> Verdict {
+/// the next `admin_auth:` module. The first digest error takes precedence over any credential
+/// verdict after every copy has been evaluated.
+fn judge<'a>(
+    bearers: impl Iterator<Item = &'a str>,
+    mut matches: impl FnMut(&str) -> Result<bool, CryptoErr>,
+) -> Result<Verdict, Fail> {
     let mut presented = false;
     let mut every = 1u8;
+    let mut digest_error = None;
     for token in bearers {
         presented = true;
-        every &= std::hint::black_box(u8::from(matches(token)));
+        match matches(token) {
+            Ok(matched) => every &= std::hint::black_box(u8::from(matched)),
+            Err(error) => {
+                digest_error.get_or_insert(error);
+            }
+        }
     }
-    if !presented {
+    if let Some(error) = digest_error {
+        let code = match error {
+            CryptoErr::Limit => failed::F_LIMIT,
+            _ => failed::F_UNAVAILABLE,
+        };
+        return Err(Fail::failed_because(
+            code,
+            "admin token verification could not compute SHA-256",
+        ));
+    }
+    Ok(if !presented {
         Verdict::Pass
     } else if std::hint::black_box(every) != 0 {
         Verdict::Identity
     } else {
         Verdict::Reject
-    }
+    })
 }
 
 /// Whether `token` is one of the configured admin tokens: its SHA-256 digest (through the host's
 /// crypto), hashed once and compared in constant time with every configured digest, with no short
-/// circuit, so the work depends only on how many digests are configured. A host that cannot digest
-/// never matches.
-fn token_matches(h: &Host, token: &[u8], configured: &Digests) -> bool {
-    match h.digest(Hash::Sha256, token) {
-        Ok(digest) => {
-            let mut any = 0u8;
-            for entry in configured.as_slice() {
-                any |= std::hint::black_box(u8::from(digest.ct_eq(entry)));
-            }
-            std::hint::black_box(any) != 0
-        }
-        Err(_) => false,
-    }
+/// circuit, so the work depends only on how many digests are configured. Returns the host error if
+/// the digest could not be computed.
+fn token_matches(h: &Host, token: &str, configured: &Digests) -> Result<bool, CryptoErr> {
+    let digest = h.digest(Hash::Sha256, token.as_bytes())?;
+    Ok(configured.matches_any(|entry| digest.ct_eq(entry)))
 }
 
 /// The refusal of a settings document that is not a shape this plugin takes. It never echoes what it
 /// was given.
-pub(crate) const SETTINGS_SHAPE: &str = "settings: must be an object {\"sha256\": \"<64 lowercase \
-                                hex characters>\"}, the SHA-256 digest of the admin token and \
-                                nothing else (the value is not echoed)";
+pub(crate) const SETTINGS_SHAPE: &str = "settings: expected an object with a single sha256 field \
+                                containing one SHA-256 digest string or an array of 1 to 8 distinct \
+                                digests, each written as 64 lowercase hex characters";
 
 /// The refusal of a `sha256` that is not 64 lower-case hex characters. It never echoes what it was
 /// given.
@@ -203,7 +212,7 @@ pub(crate) fn is_digest(text: &str) -> bool {
 /// The digest bytes of 64 hex characters the caller has already checked ([`is_digest`], or the bare
 /// string's either-case check in [`migrate`]).
 fn digest_bytes(text: &str) -> Sha256 {
-    let mut out = Sha256::default();
+    let mut out = [0u8; 32];
     for (byte, pair) in out.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
         *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
     }
@@ -220,40 +229,39 @@ const fn nibble(c: u8) -> u8 {
     }
 }
 
-const CANONICAL_PREFIX: &[u8] = b"{\"sha256\":\"";
-const CANONICAL_SUFFIX: &[u8] = b"\"}";
-const CANONICAL_LEN: usize = CANONICAL_PREFIX.len() + DIGEST_HEX_LEN + CANONICAL_SUFFIX.len();
-
 /// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`, built
 /// on the stack.
-fn canonical(digest: &Sha256) -> [u8; CANONICAL_LEN] {
+fn canonical(digest: &Sha256) -> [u8; 77] {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    const VALUE_START: usize = CANONICAL_PREFIX.len();
-    const VALUE_END: usize = VALUE_START + DIGEST_HEX_LEN;
-    let mut object = const {
-        let mut bytes = [0; CANONICAL_LEN];
-        let (prefix, rest) = bytes.split_at_mut(VALUE_START);
-        let (_, suffix) = rest.split_at_mut(DIGEST_HEX_LEN);
-        prefix.copy_from_slice(CANONICAL_PREFIX);
-        suffix.copy_from_slice(CANONICAL_SUFFIX);
-        bytes
-    };
-    let value = &mut object[VALUE_START..VALUE_END];
-    for (pair, &b) in value.as_chunks_mut::<2>().0.iter_mut().zip(digest) {
+    let mut object =
+        *b"{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
+    for (pair, &b) in object[11..75].as_chunks_mut::<2>().0.iter_mut().zip(digest) {
         *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
     }
     object
 }
 
-/// Decode one canonical digest's text.
-fn parse_digest(text: &str) -> Result<Sha256, &'static str> {
+/// The configured digest out of the canonical settings object: exactly `{"sha256": "<64 lower-case
+/// hex characters>"}`, with JSON whitespace allowed around the object, its key, the colon and its
+/// value. `Ok(None)` is a document that is not that object (an older shape for [`migrate`], or
+/// nothing this plugin takes); `Err` is the canonical object holding a value that is no digest.
+/// Always hash the token before configuring it: a raw token that is itself 64 hex characters is
+/// indistinguishable from a digest and would be interpreted as one.
+///
+/// # Errors
+/// [`NOT_A_DIGEST`] for a `sha256` that is not 64 lower-case hex characters; [`EMPTY_TOKEN`] for the
+/// digest of an empty token.
+pub(crate) fn canonical_digest(settings: &[u8]) -> Result<Option<Sha256>, &'static str> {
+    let Some(text) = digest_text(settings) else {
+        return Ok(None);
+    };
     if !is_digest(text) {
         return Err(NOT_A_DIGEST);
     }
     if text == EMPTY_TOKEN_SHA256 {
         return Err(EMPTY_TOKEN);
     }
-    Ok(digest_bytes(text))
+    Ok(Some(digest_bytes(text)))
 }
 
 /// The most digests one `sha256` list holds (r3.1 §6).
@@ -273,57 +281,65 @@ pub(crate) const DUPLICATE_DIGEST: &str =
 /// The configured digests: one, or a list of up to [`MAX_DIGESTS`] distinct ones (any of their
 /// tokens is accepted, so a token rotates without a gap). Digests are not secrets, but `Debug` is
 /// not derived so no log line ever carries them.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Digests {
     entries: [Sha256; MAX_DIGESTS],
     len: usize,
 }
 
 impl Digests {
-    const EMPTY: Self = Self {
-        entries: [[0; DIGEST_BYTE_LEN]; MAX_DIGESTS],
-        len: 0,
-    };
-
     /// The one digest `digest`.
     pub(crate) fn one(digest: Sha256) -> Self {
-        let mut digests = Self::EMPTY;
-        digests.entries[0] = digest;
-        digests.len = 1;
-        digests
+        let mut entries = [[0; 32]; MAX_DIGESTS];
+        entries[0] = digest;
+        Digests { entries, len: 1 }
     }
 
     /// The configured digests, in configured order.
     pub(crate) fn as_slice(&self) -> &[Sha256] {
         &self.entries[..self.len]
     }
+
+    /// Calls the predicate once per digest in configured order, including after a match.
+    fn matches_any(&self, mut matches: impl FnMut(&Sha256) -> bool) -> bool {
+        let mut any = 0u8;
+        for entry in self.as_slice() {
+            any |= std::hint::black_box(u8::from(matches(entry)));
+        }
+        std::hint::black_box(any) != 0
+    }
 }
 
-/// The configured digests out of the canonical settings object: `{"sha256": "<digest>"}` or
-/// `{"sha256": ["<digest>", ...]}` with 1 to [`MAX_DIGESTS`] distinct digests. JSON whitespace is
-/// allowed between tokens. `Ok(None)` leaves the document for [`migrate`] to classify or refuse.
-/// Always hash the token before configuring it: a raw token that is itself 64 hex characters is
-/// indistinguishable from a digest and would be interpreted as one.
+/// The configured digests out of the canonical settings object: `{"sha256": "<digest>"}` (as
+/// [`canonical_digest`]) or `{"sha256": ["<digest>", ...]}` with 1 to [`MAX_DIGESTS`] distinct
+/// digests. `Ok(None)` is a document that is neither (an older shape for [`migrate`], or nothing this
+/// plugin takes).
 ///
 /// # Errors
 /// [`NOT_A_DIGEST`] or [`EMPTY_TOKEN`] for an entry that is no usable digest; [`DIGEST_COUNT`] for an
 /// empty or over-long list; [`DUPLICATE_DIGEST`] for a list naming one digest twice.
 pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'static str> {
-    let Some(value) = sha256_member(settings) else {
-        return Ok(None);
-    };
-    if let Some(text) = digest_text(value) {
-        let digest = parse_digest(text)?;
+    if let Some(digest) = canonical_digest(settings)? {
         return Ok(Some(Digests::one(digest)));
     }
-    let Some((texts, len)) = digest_list_text(value) else {
+    let Some(texts) = digest_list_text(settings) else {
         return Ok(None);
     };
-    if !(1..=MAX_DIGESTS).contains(&len) {
+    if texts.is_empty() || texts.len() > MAX_DIGESTS {
         return Err(DIGEST_COUNT);
     }
-    let mut digests = Digests::EMPTY;
-    for &text in &texts[..len] {
-        let digest = parse_digest(text)?;
+    let mut digests = Digests {
+        entries: [[0; 32]; MAX_DIGESTS],
+        len: 0,
+    };
+    for text in texts {
+        if !is_digest(text) {
+            return Err(NOT_A_DIGEST);
+        }
+        if text == EMPTY_TOKEN_SHA256 {
+            return Err(EMPTY_TOKEN);
+        }
+        let digest = digest_bytes(text);
         if digests.as_slice().contains(&digest) {
             return Err(DUPLICATE_DIGEST);
         }
@@ -333,27 +349,44 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
     Ok(Some(digests))
 }
 
-/// Read a list of quoted digest texts. Keep the first [`MAX_DIGESTS`] texts and check the whole
-/// list's shape before letting the caller check its count and digests.
-fn digest_list_text(value: &str) -> Option<([&str; MAX_DIGESTS], usize)> {
-    let mut rest = value.strip_prefix('[')?.trim_start_matches(json_space);
-    let mut texts = [""; MAX_DIGESTS];
-    let mut len = 0;
-    if rest == "]" {
-        return Some((texts, len));
-    }
-    loop {
-        let (text, after) = rest.strip_prefix('"')?.split_once('"')?;
-        if let Some(entry) = texts.get_mut(len) {
-            *entry = text;
+/// The texts of a list member's string entries, borrowed out of `settings`, when the document is
+/// exactly `{"sha256": ["<value>", ...]}` (JSON whitespace between tokens) and nothing else. As in
+/// [`digest_text`], a value is the text up to the next quote. Any other entry (a number, a nested
+/// list) leaves the document unmatched. More than [`MAX_DIGESTS`] + 1 entries are not collected.
+fn digest_list_text(settings: &[u8]) -> Option<Vec<&str>> {
+    let mut rest = std::str::from_utf8(settings)
+        .ok()?
+        .trim_start_matches(json_space)
+        .strip_prefix('{')?
+        .trim_start_matches(json_space)
+        .strip_prefix("\"sha256\"")?
+        .trim_start_matches(json_space)
+        .strip_prefix(':')?
+        .trim_start_matches(json_space)
+        .strip_prefix('[')?
+        .trim_start_matches(json_space);
+    let mut texts = Vec::new();
+    if let Some(after) = rest.strip_prefix(']') {
+        rest = after;
+    } else {
+        loop {
+            let (value, after) = rest.strip_prefix('"')?.split_once('"')?;
+            if texts.len() <= MAX_DIGESTS {
+                texts.push(value);
+            }
+            let after = after.trim_start_matches(json_space);
+            if let Some(after) = after.strip_prefix(']') {
+                rest = after;
+                break;
+            }
+            rest = after.strip_prefix(',')?.trim_start_matches(json_space);
         }
-        len += 1;
-        let after = after.trim_start_matches(json_space);
-        if after == "]" {
-            return Some((texts, len));
-        }
-        rest = after.strip_prefix(',')?.trim_start_matches(json_space);
     }
+    rest.trim_start_matches(json_space)
+        .strip_prefix('}')?
+        .trim_start_matches(json_space)
+        .is_empty()
+        .then_some(texts)
 }
 
 /// JSON whitespace: the four characters RFC 8259 allows between tokens.
@@ -361,24 +394,28 @@ const fn json_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-/// The trimmed text between the `sha256` member's colon and the object's closing brace.
-fn sha256_member(settings: &[u8]) -> Option<&str> {
-    let object = std::str::from_utf8(settings).ok()?.trim_matches(json_space);
-    let value = object
+/// The text of the one member's value, borrowed out of `settings`, when the document is exactly
+/// `{"sha256": "<value>"}` (JSON whitespace between tokens) and nothing else. The value is the text
+/// up to the next quote: a value holding a backslash or a control character is no digest, so the
+/// caller's digest check refuses it, and an escaped quote ends the value early and leaves the rest
+/// of the document unmatched.
+fn digest_text(settings: &[u8]) -> Option<&str> {
+    let rest = std::str::from_utf8(settings)
+        .ok()?
+        .trim_start_matches(json_space)
         .strip_prefix('{')?
         .trim_start_matches(json_space)
         .strip_prefix("\"sha256\"")?
         .trim_start_matches(json_space)
         .strip_prefix(':')?
-        .strip_suffix('}')?;
-    Some(value.trim_matches(json_space))
-}
-
-/// A quoted digest text up to the next quote. The digest check refuses backslashes and control
-/// characters. An escaped quote ends the text early, leaving the member value unmatched.
-fn digest_text(value: &str) -> Option<&str> {
-    let (text, rest) = value.strip_prefix('"')?.split_once('"')?;
-    rest.is_empty().then_some(text)
+        .trim_start_matches(json_space)
+        .strip_prefix('"')?;
+    let (value, rest) = rest.split_once('"')?;
+    rest.trim_start_matches(json_space)
+        .strip_prefix('}')?
+        .trim_start_matches(json_space)
+        .is_empty()
+        .then_some(value)
 }
 
 /// The refusal of settings no supported shape matches, as `R_CONFIG` text naming the document.
@@ -471,7 +508,7 @@ impl Auth for AdminTokens {
                     None
                 })
             });
-        match judge(bearers, |token| token_matches(h, token, &self.digests)) {
+        match judge(bearers, |token| token_matches(h, token, &self.digests))? {
             Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.
