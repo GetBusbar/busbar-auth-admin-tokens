@@ -133,6 +133,36 @@ fn the_carriers_and_the_fold() {
     suites::auth(&PLUGIN, SETTINGS, FakeNeeds::new(), &cases);
 }
 
+/// A Bearer whose token is only spaces and tabs is blank: it is absent (`NotMine`, so the chain
+/// answers 401), never compared, even against settings holding the digests of exactly those blank
+/// tokens (SHA-256 of "\t" and of "\t \t", computed independently).
+#[test]
+fn a_blank_bearer_is_absent_even_against_the_digest_of_that_blank() {
+    const BLANK_DIGESTS: &[u8] = br#"{"sha256":["2b4c342f5433ebe591a1da77e013d1b72475562d48578dca8b84bac6651c3cb9","81b46a71914e560ee6dc65843f0734cbe7d67a5a9872a89db4bb3129727283f7"]}"#;
+    let tab = [line("authorization", "Bearer \t")];
+    let spaced_tab = [line("authorization", "Bearer   \t")];
+    let mixed = [line("authorization", "bearer \t \t")];
+    let spaces = [line("authorization", "Bearer      ")];
+    let bare = [line("authorization", "Bearer ")];
+    let blank_copy_beside_wrong = [
+        line("authorization", "Bearer \t"),
+        line("authorization", "Bearer not-the-token"),
+    ];
+    suites::auth(
+        &PLUGIN,
+        BLANK_DIGESTS,
+        FakeNeeds::new(),
+        &[
+            case(&tab, Expect::NotMine),
+            case(&spaced_tab, Expect::NotMine),
+            case(&mixed, Expect::NotMine),
+            case(&spaces, Expect::NotMine),
+            case(&bare, Expect::NotMine),
+            case(&blank_copy_beside_wrong, Expect::Rejected(BAD_CREDENTIAL)),
+        ],
+    );
+}
+
 /// A rotated digest is a new `open`: the new token is accepted and the old one refused.
 #[test]
 fn a_rotated_digest_accepts_the_new_token_and_refuses_the_old() {

@@ -86,6 +86,22 @@ fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
     }
 }
 
+/// A Bearer whose token is only spaces and tabs carries no token: it is read as absent, never
+/// handed to the compare. A token with any other byte keeps its whitespace.
+#[test]
+fn a_bearer_of_only_spaces_and_tabs_carries_no_token() {
+    for value in [
+        "Bearer \t",
+        "Bearer \t\t",
+        "Bearer   \t ",
+        "bEaReR \t \t",
+        "Bearer \t    \t",
+    ] {
+        assert_eq!(bearer_line(value.as_bytes()), Err(NO_TOKEN), "{value:?}");
+    }
+    assert_eq!(bearer_line(b"Bearer \tx\t"), Ok(Some("\tx\t")));
+}
+
 /// A Bearer whose value is not header text presents nothing, as 1.5.5 read it.
 #[test]
 fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
