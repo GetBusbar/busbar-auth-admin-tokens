@@ -16,14 +16,23 @@ fn settings_of(d: &str) -> String {
     format!("{{\"sha256\":\"{d}\"}}")
 }
 
+fn read_single_digest(settings: &[u8]) -> Result<Option<Sha256>, &'static str> {
+    Ok(canonical_digests(settings)?.map(|digests| {
+        let [digest] = digests.as_slice() else {
+            panic!("expected one configured digest");
+        };
+        *digest
+    }))
+}
+
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
 /// ([`token_matches`]) needs a host's digest and runs in the suite.
-fn is_secret(token: &str) -> bool {
-    token == "secret"
+fn is_secret(token: &[u8]) -> bool {
+    token == b"secret"
 }
 /// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
-    judge(bearer.into_iter(), is_secret)
+    judge(bearer.into_iter().map(str::as_bytes), is_secret)
 }
 
 #[test]
@@ -57,8 +66,14 @@ fn non_matching_credentials_of_any_shape_never_identify() {
 
 #[test]
 fn the_bearer_is_read_off_the_authorization_line() {
-    assert_eq!(bearer_line(b"Bearer abc123"), Ok(Some("abc123")));
-    assert_eq!(bearer_line(b"bEaReR abc123"), Ok(Some("abc123")));
+    assert_eq!(
+        bearer_line(b"Bearer abc123"),
+        Ok(Some(b"abc123".as_slice()))
+    );
+    assert_eq!(
+        bearer_line(b"bEaReR abc123"),
+        Ok(Some(b"abc123".as_slice()))
+    );
     assert_eq!(bearer_line(b"Basic abc123"), Ok(None));
     assert_eq!(bearer_line(b"Bearer "), Err(NO_TOKEN));
     assert_eq!(bearer_line(b"Bearer"), Err(NO_TOKEN));
@@ -70,17 +85,20 @@ fn the_bearer_is_read_off_the_authorization_line() {
 #[test]
 fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
     for value in ["Bearer secret", "Bearer  secret", "bEaReR    secret"] {
-        assert_eq!(bearer_line(value.as_bytes()), Ok(Some("secret")));
+        assert_eq!(
+            bearer_line(value.as_bytes()),
+            Ok(Some(b"secret".as_slice()))
+        );
     }
     for value in ["Bearer ", "Bearer    "] {
         assert_eq!(bearer_line(value.as_bytes()), Err(NO_TOKEN), "{value:?}");
     }
-    for value in ["Bearer\tsecret", " Bearer secret"] {
+    for value in ["Bearer\tsecret", " Bearer secret", "BearerX secret"] {
         assert_eq!(bearer_line(value.as_bytes()), Ok(None), "{value:?}");
     }
     for token in ["a b", "secret ", "\tsecret", "secret\t"] {
         let value = format!("Bearer  {token}");
-        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(token)));
+        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(token.as_bytes())));
     }
 }
 
@@ -91,21 +109,28 @@ fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
         "Bearer t\u{f6}k\u{e9}n".as_bytes(),
         b"Bearer tok\x01en",
         b"Bearer tok\x7fen",
+        b"Basic tok\x7fen",
     ] {
         assert_eq!(bearer_line(value), Err(NOT_TEXT), "{value:?}");
     }
-    assert_eq!(bearer_line(b"Bearer tok\ten"), Ok(Some("tok\ten")));
-    assert_eq!(bearer_line(b"bearer the-token"), Ok(Some("the-token")));
+    assert_eq!(
+        bearer_line(b"Bearer tok\ten"),
+        Ok(Some(b"tok\ten".as_slice()))
+    );
+    assert_eq!(
+        bearer_line(b"bearer the-token"),
+        Ok(Some(b"the-token".as_slice()))
+    );
 }
 
 #[test]
 fn header_text_range_edges() {
-    assert_eq!(header_text(&[0x1f]), None);
-    assert_eq!(header_text(&[0x20]), Some(" "));
-    assert_eq!(header_text(&[0x7e]), Some("~"));
-    assert_eq!(header_text(&[0x7f]), None);
-    assert_eq!(header_text(b"\t"), Some("\t"));
-    assert_eq!(header_text(&[b'a', 0x7f, b'b']), None);
+    assert!(!is_header_text(&[0x1f]));
+    assert!(is_header_text(&[0x20]));
+    assert!(is_header_text(&[0x7e]));
+    assert!(!is_header_text(&[0x7f]));
+    assert!(is_header_text(b"\t"));
+    assert!(!is_header_text(&[b'a', 0x7f, b'b']));
 }
 
 /// Every presented copy of the Bearer is compared, with no short circuit: the count of compares
@@ -121,7 +146,7 @@ fn every_copy_is_compared_with_no_short_circuit() {
         (&[][..], 0),
     ] {
         let count = std::cell::Cell::new(0);
-        let _ = judge(bearers.iter().copied(), |token| {
+        let _ = judge(bearers.iter().copied().map(str::as_bytes), |token| {
             count.set(count.get() + 1);
             is_secret(token)
         });
@@ -138,7 +163,7 @@ fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
         (&["secret", "wrong"][..], false),
         (&["wrong", "secret"][..], false),
     ] {
-        let verdict = judge(bearers.iter().copied(), is_secret);
+        let verdict = judge(bearers.iter().copied().map(str::as_bytes), is_secret);
         let expected = if identifies {
             Verdict::Identity
         } else {
@@ -175,7 +200,7 @@ fn a_digest_round_trips_through_the_canonical_object() {
         let digest = digest_bytes(text);
         let object = canonical(&digest);
         assert_eq!(object.as_slice(), settings_of(text).as_bytes());
-        assert_eq!(canonical_digest(&object), Ok(Some(digest)));
+        assert_eq!(read_single_digest(&object), Ok(Some(digest)));
         assert_eq!(digest_bytes(&text.to_ascii_uppercase()), digest);
     }
 }
@@ -190,7 +215,11 @@ fn the_object_reads_the_same_wherever_json_allows_whitespace() {
         format!("{{ \"sha256\" : \"{SECRET_DIGEST}\" }}"),
         format!("{{\n\t\"sha256\"\r\n:\r\n\"{SECRET_DIGEST}\"\n}}"),
     ] {
-        assert_eq!(canonical_digest(settings.as_bytes()), want, "{settings:?}");
+        assert_eq!(
+            read_single_digest(settings.as_bytes()),
+            want,
+            "{settings:?}"
+        );
     }
 }
 
@@ -216,13 +245,13 @@ fn a_sha256_that_is_not_a_lowercase_hex_digest_is_refused() {
         format!("{head}\t{tail}"),
     ] {
         assert_eq!(
-            canonical_digest(settings_of(&d).as_bytes()),
+            read_single_digest(settings_of(&d).as_bytes()),
             Err(NOT_A_DIGEST),
             "{d:?}"
         );
     }
     assert_eq!(
-        canonical_digest(settings_of(EMPTY_TOKEN_SHA256).as_bytes()),
+        read_single_digest(settings_of(EMPTY_TOKEN_SHA256).as_bytes()),
         Err(EMPTY_TOKEN)
     );
 }
@@ -258,14 +287,14 @@ fn a_document_that_is_not_exactly_the_sha256_object_is_not_canonical() {
         format!("{{\"token\":\"{h}\"}}"),
     ] {
         assert_eq!(
-            canonical_digest(settings.as_bytes()),
+            read_single_digest(settings.as_bytes()),
             Ok(None),
             "{settings:?}"
         );
     }
     let mut not_utf8 = settings_of(h).into_bytes();
     not_utf8[12] = 0xff;
-    assert_eq!(canonical_digest(&not_utf8), Ok(None));
+    assert_eq!(read_single_digest(&not_utf8), Ok(None));
 }
 
 /// The hand reader agrees with a real JSON parser: every document it admits parses to an object
@@ -314,7 +343,7 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     documents.push(settings_of(EMPTY_TOKEN_SHA256));
     documents.push(settings_of(h));
     for settings in documents {
-        let ours = canonical_digest(settings.as_bytes()).ok().flatten();
+        let ours = read_single_digest(settings.as_bytes()).ok().flatten();
         assert_eq!(ours, parsed(settings.as_bytes()), "{settings:?}");
     }
 }
@@ -335,29 +364,29 @@ fn a_token_matching_any_configured_digest_is_identified() {
         .expect("the canonical object");
     assert_eq!(digests.as_slice(), &[first, second][..]);
     let compares = std::cell::Cell::new(0);
-    let matches = |token: &str| {
+    let matches = |token: &[u8]| {
         let mut any = false;
         for entry in digests.as_slice() {
             compares.set(compares.get() + 1);
-            any |= (token == "one" && *entry == first) | (token == "two" && *entry == second);
+            any |= (token == b"one" && *entry == first) | (token == b"two" && *entry == second);
         }
         any
     };
     assert!(matches!(
-        judge(["one"].into_iter(), matches),
+        judge(["one"].into_iter().map(str::as_bytes), matches),
         Verdict::Identity
     ));
     assert!(matches!(
-        judge(["two"].into_iter(), matches),
+        judge(["two"].into_iter().map(str::as_bytes), matches),
         Verdict::Identity
     ));
     assert!(matches!(
-        judge(["three"].into_iter(), matches),
+        judge(["three"].into_iter().map(str::as_bytes), matches),
         Verdict::Reject
     ));
     assert!(
         matches!(
-            judge(["one", "two"].into_iter(), matches),
+            judge(["one", "two"].into_iter().map(str::as_bytes), matches),
             Verdict::Identity
         ),
         "each copy matches some configured digest"
@@ -367,4 +396,12 @@ fn a_token_matching_any_configured_digest_is_identified() {
         2 * 5,
         "every copy is compared with every entry"
     );
+}
+
+#[test]
+fn digest_lists_check_the_whole_shape_then_count_before_values() {
+    let over_limit = br#"{"sha256":["a","b","c","d","e","f","g","h","i"]}"#;
+    let malformed = br#"{"sha256":["a","b","c","d","e","f","g","h","i",0]}"#;
+    assert!(matches!(canonical_digests(over_limit), Err(DIGEST_COUNT)));
+    assert!(matches!(canonical_digests(malformed), Ok(None)));
 }

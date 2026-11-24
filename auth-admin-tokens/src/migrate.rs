@@ -5,8 +5,8 @@
 //! settings (ARC-5): core never knows these shapes. There is no `migrate` method or entry (round 31):
 //! `open` calls [`convert`] and `check` calls [`classify`] (a DRY_RUN judges the shape and hashes
 //! nothing), keyed on the settings' own shape (a canonical object never reaches here), and `open`
-//! hands the canonical object back through `Open::settled`. Runtime reading stays strict: [`crate::canonical_digest`] takes the
-//! object and nothing else. The plugin holds no data, so it has no data marker to refuse as newer.
+//! hands the canonical object back through `Open::settled`. [`crate::canonical_digests`] reads only
+//! the canonical object. The plugin holds no data, so it has no data marker to refuse as newer.
 //!
 //! The shapes handled:
 //! - the bare digest string, the 64-hex JSON string this plugin took before the object (surrounding

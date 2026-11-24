@@ -55,7 +55,7 @@ fn the_schema_and_the_reader_agree_on_the_canonical_object() {
             accepted,
             "schema: {settings}"
         );
-        let read = matches!(canonical_digest(&bytes), Ok(Some(_)));
+        let read = matches!(canonical_digests(&bytes), Ok(Some(_)));
         assert_eq!(read, accepted, "reader: {settings}");
     }
 }
