@@ -31,7 +31,7 @@
 
 use busbar_plugin_abi::auth::{self, AuthReq};
 use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::need::ChainBytes;
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{settled, tag, Full, Out, Writer};
@@ -181,7 +181,8 @@ fn judge<'a>(
 /// circuit, so the work depends only on how many digests are configured. Returns the host error if
 /// the digest could not be computed.
 fn token_matches(h: &Host, token: &str, configured: &Digests) -> Result<bool, CryptoErr> {
-    let digest = h.digest(Hash::Sha256, token.as_bytes())?;
+    let mut digest = Digest::empty();
+    h.digest_into(Hash::Sha256, token.as_bytes(), &mut digest)?;
     Ok(configured.matches_any(|entry| digest.ct_eq(entry)))
 }
 

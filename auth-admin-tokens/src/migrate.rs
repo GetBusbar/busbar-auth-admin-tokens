@@ -17,7 +17,7 @@
 //!   unresolved reference object is refused by `open` and accepted by `check`.
 
 use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{level, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::secure::SecureVec;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -218,7 +218,8 @@ pub(crate) fn convert(h: &Host, settings: &[u8]) -> Result<AdminTokens, Fail> {
             "settings: the bare digest string is now the object {\"sha256\": \"<digest>\"}",
         ),
         Older::Literal(token) => {
-            let hashed = h.digest(Hash::Sha256, token.as_slice())?;
+            let mut hashed = Digest::empty();
+            h.digest_into(Hash::Sha256, token.as_slice(), &mut hashed)?;
             let mut digest = Sha256::default();
             digest.copy_from_slice(hashed.as_slice());
             (
