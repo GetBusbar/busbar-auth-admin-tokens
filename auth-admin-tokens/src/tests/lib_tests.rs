@@ -6,8 +6,8 @@
 //! host) is the SDK suite's, in `auth-admin-tokens-plugin/tests/suite.rs`.
 
 use super::*;
-use busbar_plugin_abi::fail::failed::{F_LIMIT, F_UNAVAILABLE};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::failed::{F_LIMIT, F_UNAVAILABLE};
+use busbar_plugin_sdk::types::Status;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The digest of `secret` as the plugin holds it (SHA-256 of the bytes `secret`).

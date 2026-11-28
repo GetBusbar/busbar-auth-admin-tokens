@@ -8,7 +8,7 @@
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
 use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
-use busbar_plugin_abi::fail::refused;
+use busbar_plugin_sdk::fail::refused;
 
 const DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 const SECRET: &str = "migration-literal-token-canary";

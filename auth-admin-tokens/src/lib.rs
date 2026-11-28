@@ -29,13 +29,13 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use busbar_plugin_abi::auth::{self, AuthReq};
-use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{settled, tag, Full, Out, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, AuthReq};
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{settled, tag, Full, Out, Writer};
+use busbar_plugin_sdk::Auth;
 
 mod migrate;
 
@@ -529,4 +529,4 @@ impl Auth for AdminTokens {
     }
 }
 
-busbar_plugin_abi::plugin!(Auth, AdminTokens, former_names: "admin-tokens");
+busbar_plugin_sdk::plugin!(Auth, AdminTokens, former_names: "admin-tokens");

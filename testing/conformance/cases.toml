@@ -1,0 +1,393 @@
+# The plugin's conformance cases (format busbar.conformance.cases/1), run in CI by busbar-plugin-conformance against the
+# built image. They replace the busbar-plugin-test suites::auth / suites::migrate tables of the old
+# auth-admin-tokens-plugin/tests/suite.rs, row for row.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["admin-tokens"]
+
+# The operator's token is "the-operator-token"; the settings hold its SHA-256 digest (never the token).
+# "the-rotated-token" is the rotated digest.
+
+[[open]]
+name = "a digest opens"
+settings = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" }
+expect = "ok"
+
+[[open]]
+name = "two digests (rotation overlap) open"
+settings = { sha256 = ["da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335", "c44c628c2a69773f33ed14fc8cd3d371c9976215921f21ff34ffcc311675beb4"] }
+expect = "ok"
+
+# ---- the_carriers_and_the_fold -------------------------------------------------------------------------------------
+[[auth]]
+name = "the carriers and the fold"
+settings = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "bEaReR   the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["x-admin-token", "the-operator-token"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["x-admin-token", "the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer not-the-token"], ["x-admin-token", "the-operator-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["x-admin-token", "not-the-token"]]
+expect = { subject = "admin" }
+
+# A carrier presented more than once matches only if every copy does, however many there are.
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer not-the-token"], ["authorization", "Bearer the-operator-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-operator-token"], ["authorization", "Bearer not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+# A copy that is read as absent (no token) is not a presented credential beside one that is.
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer "]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["x-admin-token", "not-the-token"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer aaa.bbb.ccc"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer aaa.bbb.ccc"], ["x-admin-token", "not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+# Present but not a credential: another scheme, a Bearer with no token, and any X-Admin-Token line (not a carrier,
+# busbar#314; ADMIN-API 1.6 section 8.1) all read as absent, never as a presented wrong credential.
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Basic dXNlcjpwYXNz"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer "]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["x-request-id", "abc"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+expect = "not-mine"
+
+# ---- a_blank_bearer_is_absent_even_against_the_digest_of_that_blank -------------------------------------------------
+# Settings hold the SHA-256 of "\t" and of "\t \t" (computed independently): a Bearer of only spaces and tabs is blank,
+# absent (not-mine, so the chain answers 401), never compared.
+[[auth]]
+name = "a blank bearer is absent even against the digest of that blank"
+settings = { sha256 = ["2b4c342f5433ebe591a1da77e013d1b72475562d48578dca8b84bac6651c3cb9", "81b46a71914e560ee6dc65843f0734cbe7d67a5a9872a89db4bb3129727283f7"] }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer \t"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer   \t"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "bearer \t \t"]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer      "]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer "]]
+expect = "not-mine"
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer \t"], ["authorization", "Bearer not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+# ---- a_rotated_digest_accepts_the_new_token_and_refuses_the_old ----------------------------------------------------
+[[auth]]
+name = "a rotated digest accepts the new token and refuses the old"
+settings = { sha256 = "c44c628c2a69773f33ed14fc8cd3d371c9976215921f21ff34ffcc311675beb4" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-rotated-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+# ---- overlapping_digests_accept_either_token_and_both_on_separate_lines --------------------------------------------
+[[auth]]
+name = "overlapping digests accept either token and both on separate lines"
+settings = { sha256 = ["da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335", "c44c628c2a69773f33ed14fc8cd3d371c9976215921f21ff34ffcc311675beb4"] }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-rotated-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer the-operator-token"], ["authorization", "Bearer the-rotated-token"]]
+expect = { subject = "admin" }
+
+[[auth.cases]]
+path = "/x"
+authority = "admin.example"
+peer = "203.0.113.9:4000"
+now_s = 1800000000
+headers = [["authorization", "Bearer not-the-token"]]
+expect = { rejected = "BAD_CREDENTIAL" }
+
+# ---- migrate: an older settings shape is converted on open and handed back as the canonical object -------------------
+[[migrate]]
+name = "the bare digest string becomes the object"
+bag = '"da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335"'
+expect = { settled = { config = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" } } }
+
+[[migrate]]
+name = "the bare digest string is read in either case and trimmed"
+bag = '" \tDA516AA0BDED618A0A9B3B692C50BD1644E0AEEC56DDE3D086148C8F2A19D335\n"'
+expect = { settled = { config = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" } } }
+
+[[migrate]]
+name = "a literal 1.5 token becomes its digest"
+bag = { token = "the-operator-token" }
+expect = { settled = { config = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" } } }
+
+# The expected SHA-256 was computed independently from the bytes of b"fixture\"token " (trailing space kept).
+[[migrate]]
+name = "an escaped 1.5 token is hashed with its trailing space"
+bag = '{"token":"fixture\"token "}'
+expect = { settled = { config = { sha256 = "ed2488dd75d2aadb31627f03761d98918951ceaa7ec6af7cf3a345912f607b66" } } }
+
+# A 1.5 token written as a secret reference arrives resolved (D_REF_PATH /token), so it converts like a literal.
+[[migrate]]
+name = "a 1.5 token secret reference is resolved then converted"
+bag = { token = { env = "BUSBAR_ADMIN_TOKEN" } }
+expect = { settled = { config = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" } } }
+[migrate.needs]
+secrets = [{ pointer = "/token", value = "the-operator-token" }]
+
+[[migrate]]
+name = "the canonical object is current and nothing is handed back"
+bag = { sha256 = "da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335" }
+expect = { settled = {} }
+
+[[migrate]]
+name = "the canonical overlapping object is current and nothing is handed back"
+bag = { sha256 = ["da516aa0bded618a0a9b3b692c50bd1644e0aeec56dde3d086148c8f2a19d335", "c44c628c2a69773f33ed14fc8cd3d371c9976215921f21ff34ffcc311675beb4"] }
+expect = { settled = {} }
+
+# Settings in no shape this plugin knows are refused R_CONFIG (open writes nothing).
+[[migrate]]
+name = "refused: empty token"
+bag = '{"token":""}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: blank token (spaces)"
+bag = '{"token":"   "}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: blank token (tab)"
+bag = '{"token":"\t"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: blank token (newline, space, tab)"
+bag = '{"token":"\n \t"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: token is an array of blanks"
+bag = '{"token":["   "]}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: bare string that is not a digest"
+bag = '"not-a-digest"'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: sha256 that is not a digest"
+bag = '{"sha256":"not-a-digest"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: the digest of the empty token"
+bag = '{"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: an array"
+bag = '[1]'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: null"
+bag = 'null'
+expect = { refused = "R_CONFIG" }
