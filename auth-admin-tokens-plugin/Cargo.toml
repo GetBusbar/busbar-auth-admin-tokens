@@ -22,6 +22,3 @@ busbar-auth-admin-tokens = { path = "../auth-admin-tokens" }
 # `export!` comes from the SDK: the cdylib's only busbar edge besides the logic crate.
 busbar-plugin-sdk = { workspace = true }
 
-[dev-dependencies]
-# The host-driven carrier test (tests/carriers.rs); pending the owner ruling.
-busbar-plugin-test = { workspace = true }
