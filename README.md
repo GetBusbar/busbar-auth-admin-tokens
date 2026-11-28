@@ -104,12 +104,15 @@ cargo build --release -p busbar-auth-admin-tokens-plugin
 
 ## Tests
 
-The plugin's integration tests load the freshly built cdylib, named by `BUSBAR_PLUGIN_CDYLIB`
-(`.dylib` on macOS):
+Unit tests are plain `cargo test`. Behaviour through the plugin door (describe, open, verify, the settings
+migrations) is stated as data in `testing/conformance/cases.toml` and run by the engine's
+`busbar-plugin-conformance` against the built library:
 
 ```bash
+cargo test --workspace --locked
 cargo build --release --locked -p busbar-auth-admin-tokens-plugin --lib
-BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_auth_admin_tokens_plugin.so" cargo test --release --workspace --locked
+busbar-plugin-conformance --image target/release/libbusbar_auth_admin_tokens_plugin.so --kind auth \
+  --cases testing/conformance/cases.toml --out target/conformance/kind
 ```
 
 ## License

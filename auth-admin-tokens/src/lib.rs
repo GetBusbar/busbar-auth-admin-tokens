@@ -30,6 +30,7 @@
 #![deny(missing_docs)]
 
 use busbar_plugin_sdk::auth::{self, AuthReq};
+use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::fail::{failed, refused, Fail};
 use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
 use busbar_plugin_sdk::need::ChainBytes;
@@ -217,33 +218,14 @@ pub(crate) fn is_digest(text: &str) -> bool {
 /// The digest bytes of 64 hex characters the caller has already checked ([`is_digest`], or the bare
 /// string's either-case check in [`migrate`]).
 fn digest_bytes(text: &str) -> Sha256 {
-    let mut out = [0u8; 32];
-    for (byte, pair) in out.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
-    }
-    out
+    codec::hex_decode(text.as_bytes())
+        .and_then(|bytes| Sha256::try_from(bytes.as_slice()).ok())
+        .unwrap_or_default()
 }
 
-/// One hex digit's value, either case (0 for anything else; callers pass checked text).
-const fn nibble(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        b'a'..=b'f' => c - b'a' + 10,
-        b'A'..=b'F' => c - b'A' + 10,
-        _ => 0,
-    }
-}
-
-/// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`, built
-/// on the stack.
-fn canonical(digest: &Sha256) -> [u8; 77] {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut object =
-        *b"{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
-    for (pair, &b) in object[11..75].as_chunks_mut::<2>().0.iter_mut().zip(digest) {
-        *pair = [HEX[usize::from(b >> 4)], HEX[usize::from(b & 0xf)]];
-    }
-    object
+/// The canonical settings object for `digest`, `{"sha256":"<64 lower-case hex characters>"}`.
+fn canonical(digest: &Sha256) -> Vec<u8> {
+    format!("{{\"sha256\":\"{}\"}}", codec::hex_lower(digest)).into_bytes()
 }
 
 /// The configured digest out of the canonical settings object: exactly `{"sha256": "<64 lower-case

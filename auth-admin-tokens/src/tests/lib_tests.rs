@@ -3,7 +3,7 @@
 
 //! Tests for `auth-admin-tokens/src/lib.rs`: the pure parts (carrier parsing, the fold, the settings
 //! reader). The plugin's behaviour through its door (describe, open, verify, the digest on a real
-//! host) is the SDK suite's, in `auth-admin-tokens-plugin/tests/suite.rs`.
+//! host) is the conformance runner's, in `testing/conformance/cases.toml`.
 
 use super::*;
 use busbar_plugin_sdk::fail::failed::{F_LIMIT, F_UNAVAILABLE};
@@ -19,7 +19,7 @@ fn settings_of(d: &str) -> String {
 }
 
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
-/// ([`token_matches`]) needs a host's digest and runs in the suite.
+/// ([`token_matches`]) needs a host's digest and runs in the conformance cases.
 fn is_secret(token: &str) -> Result<bool, CryptoErr> {
     Ok(token == "secret")
 }

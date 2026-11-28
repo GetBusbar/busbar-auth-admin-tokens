@@ -19,6 +19,9 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-auth-admin-tokens = { path = "../auth-admin-tokens" }
-# `export!` is busbar-ffi's, re-exported by the SDK: the cdylib's only busbar edge besides the logic crate.
+# `export!` comes from the SDK: the cdylib's only busbar edge besides the logic crate.
 busbar-plugin-sdk = { workspace = true }
 
+[dev-dependencies]
+# The host-driven carrier test (tests/carriers.rs); pending the owner ruling.
+busbar-plugin-test = { workspace = true }

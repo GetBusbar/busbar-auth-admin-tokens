@@ -7,6 +7,15 @@ kind = "auth"
 [image]
 former_names = ["admin-tokens"]
 
+[describe]
+schema = true
+# FB_OPERATOR: the plugin states the operator credential.
+facts = 4
+
+# D_CARRIER: the one credential line (authorization: Bearer), stated as a carrier.
+[[describe.items]]
+tag = 0x0187
+
 # The operator's token is "the-operator-token"; the settings hold its SHA-256 digest (never the token).
 # "the-rotated-token" is the rotated digest.
 

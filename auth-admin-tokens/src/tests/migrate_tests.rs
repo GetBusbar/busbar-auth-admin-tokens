@@ -3,8 +3,8 @@
 
 //! The plugin's own settings migration, the pure part: which earlier shape a document is, and what it
 //! refuses (ARC-5: the owner migrates; core never knows the shape). Hashing a literal token and handing
-//! the canonical object back through `Open::settled` run on a real host in the suite
-//! (`auth-admin-tokens-plugin/tests/suite.rs`).
+//! the canonical object back through `Open::settled` run on a real host in the conformance cases
+//! (`testing/conformance/cases.toml`).
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
 use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};

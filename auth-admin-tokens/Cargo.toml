@@ -18,14 +18,16 @@ workspace = true
 crate-type = ["rlib"]
 
 [dependencies]
-# The one busbar crate this plugin names (IF 15 rule 1a), pinned to the rev in the repo's `.busbar-ref`.
-busbar-plugin-sdk = { workspace = true }
+# The one busbar crate this plugin names: the plugin SDK, pinned by git rev in the workspace root.
+busbar-plugin-sdk = { workspace = true, features = ["codec"] }
 # The settings migration reads an older settings document (a bare string, a 1.5 `token` object); the
 # runtime settings reader is hand-written and takes no JSON crate. sonic-rs is the sanctioned parser.
 sonic-rs = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+# The allocation watch the custody tests install as their global allocator (test code only).
+busbar-plugin-sdk = { workspace = true, features = ["codec", "test-support"] }
 # Dev-only: the schema test validates the embedded schema against representative documents. Its
 # serde_json is a transitive of this validator only (deny.toml DEP-3 wrapper row); this crate names
 # no serde_json, and the documents are written and read with sonic-rs.

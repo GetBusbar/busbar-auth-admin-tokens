@@ -124,3 +124,80 @@ fn actual_classifier_preserves_native_depth_and_unknown_numeric_validation() {
         );
     }
 }
+// The allocation watch (feature `test-support` of the SDK): every block freed inside an armed scope is
+// scanned for the canary as it is freed. A token copy that was not wiped before its free is counted.
+use busbar_plugin_sdk::ffi::test_watch::Watch;
+use busbar_plugin_sdk::secure::SecureVec;
+
+#[global_allocator]
+static ALLOCATOR: Watch = Watch::new();
+
+/// Stands in for an admin token: distinctive text that is valid inside a JSON string.
+const CANARY: &[u8] = b"busbar-admin-canary-0123456789ab";
+
+fn document(token: &[u8], prefix: &[u8], suffix: &[u8], escaped: bool) -> SecureVec {
+    use std::io::Write;
+    let mut input = SecureVec::new();
+    input.extend_from_slice(prefix);
+    if escaped {
+        for byte in token {
+            write!(&mut input, "\\u{byte:04x}").expect("guarded fixture encoding");
+        }
+    } else {
+        input.extend_from_slice(token);
+    }
+    input.extend_from_slice(suffix);
+    input
+}
+
+#[test]
+fn actual_classifier_retires_plain_and_escaped_native_scratch_and_literal_owners() {
+    for escaped in [false, true] {
+        for (prefix, suffix, accepted) in [
+            (br#"{"token":""#.as_slice(), br#""}"#.as_slice(), true),
+            (br#"{"token":""#, br#"","token":null}"#, false),
+            (br#"{"token":""#, br#"","unknown":"bad\q"}"#, false),
+            (br#"{"token":""#, br#""} trailing"#, false),
+            (br#"""#, br#"""#, false),
+        ] {
+            let freed = ALLOCATOR.armed(CANARY, || {
+                let input = document(CANARY, prefix, suffix, escaped);
+                let result = classify(&input);
+                assert_eq!(result.is_ok(), accepted);
+                if let Ok(Older::Literal(literal)) = &result {
+                    assert!(literal.as_slice() == CANARY, "literal differs");
+                }
+                drop(input);
+                drop(result);
+            });
+            assert_eq!(
+                freed.blocks_containing_canary, 0,
+                "actual admin classifier native scratch and final literal (escaped: {escaped}, {prefix:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn actual_classifier_literal_is_wiped_on_unwind() {
+    struct LiteralUnwind;
+
+    let freed = ALLOCATOR.armed(CANARY, || {
+        let input = document(CANARY, br#"{"token":""#, br#""}"#, true);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Ok(Older::Literal(literal)) = classify(&input) else {
+                panic!("the fixture must classify as a literal");
+            };
+            assert!(literal.as_slice() == CANARY, "literal differs");
+            std::hint::black_box(&literal);
+            std::panic::panic_any(LiteralUnwind);
+        }));
+        let payload = result.expect_err("the classifier unwind probe must panic");
+        assert!(payload.is::<LiteralUnwind>(), "unexpected classifier panic");
+        drop(input);
+    });
+    assert_eq!(
+        freed.blocks_containing_canary, 0,
+        "actual admin classifier unwind"
+    );
+}
