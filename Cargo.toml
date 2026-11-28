@@ -31,7 +31,7 @@ edition = "2021"
 rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
-repository = "https://github.com/GetBusbar/busbar.git-auth-admin-tokens"
+repository = "https://github.com/GetBusbar/busbar-auth-admin-tokens"
 
 # ci/plugin-checks 4: every member feature that is named test* or forwards to a busbar test feature is listed here.
 # This workspace has none.
