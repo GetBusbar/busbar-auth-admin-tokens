@@ -29,14 +29,14 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-use busbar_plugin_sdk::auth::{self, AuthReq};
 use busbar_plugin_sdk::codec;
-use busbar_plugin_sdk::fail::{failed, refused, Fail};
-use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
-use busbar_plugin_sdk::need::ChainBytes;
-use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{settled, tag, Full, Out, Writer};
-use busbar_plugin_sdk::Auth;
+use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, HostExt};
+use busbar_plugin_sdk::typed::auth::{
+    Answer, Auth, Deny, DescribeAuth, Facts, Methods, Now, Request, Verdict as Admit,
+};
+use busbar_plugin_sdk::typed::{
+    failed, refused, Ctx, Describe, Endpoints, Fail, Full, Plugin, Settled,
+};
 
 mod migrate;
 
@@ -181,7 +181,7 @@ fn judge<'a>(
 /// crypto), hashed once and compared in constant time with every configured digest, with no short
 /// circuit, so the work depends only on how many digests are configured. Returns the host error if
 /// the digest could not be computed.
-fn token_matches(h: &Host, token: &str, configured: &Digests) -> Result<bool, CryptoErr> {
+fn token_matches(h: &impl HostExt, token: &str, configured: &Digests) -> Result<bool, CryptoErr> {
     let mut digest = Digest::empty();
     h.digest_into(Hash::Sha256, token.as_bytes(), &mut digest)?;
     Ok(configured.matches_any(|entry| digest.ct_eq(entry)))
@@ -428,23 +428,23 @@ impl std::fmt::Debug for AdminTokens {
     }
 }
 
-impl Open for AdminTokens {
+impl Plugin for AdminTokens {
+    const SCHEMA: &'static str = SETTINGS_SCHEMA;
+
     /// The canonical object first, then [`migrate`]'s earlier shapes, converted.
-    async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        config.with(
-            |settings| match canonical_digests(settings).map_err(config_refusal)? {
-                Some(digests) => Ok(Self {
-                    digests,
-                    converted: false,
-                }),
-                None => migrate::convert(h, settings),
-            },
-        )
+    fn open(cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
+        match canonical_digests(settings).map_err(config_refusal)? {
+            Some(digests) => Ok(Self {
+                digests,
+                converted: false,
+            }),
+            None => migrate::convert(cx.services(), settings),
+        }
     }
 
-    fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
+    fn settled(&self, out: &mut Settled<'_, '_>) -> Result<(), Full> {
         if self.converted {
-            settled::config(w, &canonical(&self.digests.as_slice()[0]))
+            out.config(&canonical(&self.digests.as_slice()[0]))
         } else {
             Ok(())
         }
@@ -453,62 +453,58 @@ impl Open for AdminTokens {
     /// A DRY_RUN judges the shape only and calls no host service (a config-only CHECK may call none
     /// but the deployment id: busbar 694764d34e, acb72dd8e2): an earlier shape is classified, never
     /// hashed, and a 1.5 `token` still written as a reference is a shape that will resolve.
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        match canonical_digests(config).map_err(config_refusal)? {
+    fn check(_cx: Ctx<'static>, settings: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        match canonical_digests(settings).map_err(config_refusal)? {
             Some(_) => Ok(()),
-            None => migrate::classify(config).map(|_| ()),
+            None => migrate::classify(settings).map(|_| ()),
         }
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(auth::M_VERIFY)
-            .facts(auth::FB_OPERATOR)
-            .schema(SETTINGS_SCHEMA)
-            .ref_path("/token")
-            // The credential line (D_CARRIER): core strips it upstream whatever the verdict.
-            .item_pod_nested(
-                auth::tag::D_CARRIER,
-                &auth::CarrierRec {
-                    place: auth::CF_HEADER,
-                    flags: 0,
-                },
-                |carrier| {
-                    carrier.put_text(auth::tag::DC_FIELD, AUTHORIZATION_HEADER)?;
-                    carrier.put_text(auth::tag::DC_SCHEME, BEARER_SCHEME)
-                },
-            );
+        // The credential line: core strips it upstream whatever the verdict.
+        d.ref_path("/token")
+            .carrier(AUTHORIZATION_HEADER, Some(BEARER_SCHEME), false);
     }
 }
 
 impl Auth for AdminTokens {
+    const METHODS: Methods = Methods::VERIFY;
+    const FACTS: Facts = Facts::OPERATOR;
+
     /// Every presented `authorization` line (for its Bearer) is put to the fold in one call, so the
     /// fold is the module's own: a Bearer sent on more than one line matches only if every copy
-    /// does. The line is declared (`D_CARRIER`), so core strips it upstream whatever the verdict.
+    /// does. The line is declared as a carrier, so core strips it upstream whatever the verdict.
     /// No other line is read: `X-Admin-Token` is not a carrier (busbar#314).
-    fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
-        let lines = req.headers.get().iter();
-        let bearers = lines
-            .filter(|pair| pair.name.get().eq_ignore_ascii_case(AUTHORIZATION_HEADER))
-            .filter_map(|pair| {
-                bearer_line(pair.value.get()).unwrap_or_else(|absent| {
+    fn verify<'w>(
+        &self,
+        cx: Ctx<'_>,
+        req: &Request<'_>,
+        v: Admit<'w, Now<'_>>,
+    ) -> Result<Answer<'w>, Fail> {
+        let h = cx.services();
+        let bearers = req
+            .headers()
+            .filter(|line| line.name.eq_ignore_ascii_case(AUTHORIZATION_HEADER))
+            .filter_map(|line| {
+                bearer_line(line.value).unwrap_or_else(|absent| {
                     h.log(level::INFO, absent);
                     None
                 })
             });
         match judge(bearers, |token| token_matches(h, token, &self.digests))? {
-            Verdict::Pass => Err(Fail::refused(auth::NOT_MINE)),
+            Verdict::Pass => Err(Deny::NotMine.into()),
             Verdict::Reject => {
                 // Neither the token nor the digest is logged.
                 h.log(level::INFO, "admin token refused: token mismatch");
-                Err(Fail::refused(auth::BAD_CREDENTIAL))
+                Err(Deny::BadCredential.into())
             }
             Verdict::Identity => {
-                out.put_text(tag::ID_SUBJECT, ADMIN_TOKENS_PRINCIPAL_ID)?;
-                out.put_fact(auth::F_CACHE_S, 0)?;
-                Ok(())
+                let mut id = v.allow(ADMIN_TOKENS_PRINCIPAL_ID)?;
+                id.cache_s(0)?;
+                Ok(id.done())
             }
         }
     }
 }
 
-busbar_plugin_sdk::plugin!(Auth, AdminTokens, former_names: "admin-tokens");
+busbar_plugin_sdk::typed_plugin!(Auth, AdminTokens, former_names: "admin-tokens");
