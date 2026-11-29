@@ -22,3 +22,7 @@ busbar-auth-admin-tokens = { path = "../auth-admin-tokens" }
 # `export!` comes from the SDK: the cdylib's only busbar edge besides the logic crate.
 busbar-plugin-sdk = { workspace = true }
 
+
+[dev-dependencies]
+# The wire golden recorder (tests/golden) drives this image through its real entries over the SDK host side.
+busbar-auth-admin-tokens = { path = "../auth-admin-tokens", features = ["golden"] }
