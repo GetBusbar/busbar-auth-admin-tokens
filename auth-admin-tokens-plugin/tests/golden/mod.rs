@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Wire golden test recorder for an auth plugin image with deterministic host crypto (`Fixed`).
+
+use std::fmt::Write as _;
+
+use busbar_plugin_sdk::auth as aw;
+use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
+use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease, Resumed};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::ffi::LinkedPlugin;
+use busbar_plugin_sdk::host::{alg, Host};
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
+use busbar_plugin_sdk::host_side::watch::{ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME};
+use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Status, Str};
+
+/// Deterministic host crypto: digests/MACs truncate or zero-pad `key || data`; random fills 0x5a.
+struct Fixed;
+
+fn fixed(len: usize, parts: &[&[u8]]) -> Vec<u8> {
+    let mut out: Vec<u8> = parts.concat();
+    out.resize(len, 0);
+    out
+}
+
+fn out_len(alg_id: u32) -> Option<usize> {
+    match alg_id {
+        alg::SHA256 | alg::HMAC_SHA256 | alg::PBKDF2_HMAC_SHA256 => Some(32),
+        alg::SHA384 | alg::HMAC_SHA384 => Some(48),
+        alg::SHA512 | alg::HMAC_SHA512 => Some(64),
+        alg::SHA1 | alg::HMAC_SHA1 => Some(20),
+        alg::MD5 => Some(16),
+        _ => None,
+    }
+}
+
+impl HostCrypto for Fixed {
+    fn crypto(r: &Req<'_>) -> CryptoOut {
+        match out_len(r.alg) {
+            Some(n) => {
+                let bytes = fixed(n, &[r.key, r.data]);
+                CryptoOut::written(n, |o| {
+                    o.copy_from_slice(&bytes);
+                    Ok(())
+                })
+            }
+            None if (alg::VERIFY_RS256..alg::SIGN_RS256).contains(&r.alg) => {
+                CryptoOut::written(0, |_| if r.aux == r.data { Ok(()) } else { Err(1) })
+            }
+            None => CryptoOut::written(r.data.len(), |o| {
+                o.copy_from_slice(r.data);
+                Ok(())
+            }),
+        }
+    }
+    fn random(out: &mut [u8]) -> Result<(), u32> {
+        out.fill(0x5a);
+        Ok(())
+    }
+    fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32> {
+        let mut all = vec![key];
+        all.extend_from_slice(parts);
+        let mut out = [0; 32];
+        out.copy_from_slice(&fixed(32, &all));
+        Ok(out)
+    }
+    fn digest_stream(_: u32) -> Result<Box<dyn StreamDigest>, u32> {
+        Err(1)
+    }
+}
+
+static HOST: Host = host::<Fixed>();
+
+pub fn answer_block() -> Vec<u8> {
+    vec![0; 16 << 20]
+}
+
+/// Entry owner slot for `entry::guard_fixed` so host `random`/`crypto` serve calls and reclaim arena memory on exit.
+const SLOT: u32 = 1;
+
+fn entry_of(slot: usize) -> u8 {
+    u8::try_from(slot).expect("a method slot below 56")
+}
+
+fn cross(
+    block: &mut [u8],
+    log: &mut String,
+    label: &str,
+    entry_index: u8,
+    f: impl FnOnce(&mut OutLease) -> Status,
+) -> Vec<u8> {
+    let (status, bytes) = entry::guard_fixed(SLOT, entry_index, block, |lease| {
+        let status = f(lease);
+        (status, lease.with_answer(<[u8]>::to_vec))
+    })
+    .expect("the entry guard ran");
+    // A fixed lease leaves its answer in the caller's storage.
+    block[..bytes.len()].fill(0);
+    let _ = write!(log, "{label} {} ", status.0);
+    for b in &recorded(label, &bytes) {
+        let _ = write!(log, "{b:02x}");
+    }
+    log.push('\n');
+    bytes
+}
+
+fn release<T>(entry_index: u8, handle: T) {
+    let _ = entry::guard_fixed(SLOT, entry_index, &mut [], |_| drop(handle));
+}
+
+/// Zero out the per-run heap address in `open` INSTANCE records so transcripts are deterministic.
+fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
+    let mut bytes = answer.to_vec();
+    if label != "open" && !label.starts_with("open.") {
+        return bytes;
+    }
+    let mut at = 0;
+    while let Some((rec_tag, len)) = record_head(&bytes, at) {
+        let body = at + 8;
+        if rec_tag == busbar_plugin_sdk::records::tag::INSTANCE && len == 8 {
+            if let Some(inst) = bytes.get_mut(body..body + 8) {
+                inst.fill(0);
+            }
+        }
+        at = body + len.next_multiple_of(8);
+    }
+    bytes
+}
+
+fn record_head(bytes: &[u8], at: usize) -> Option<(u16, usize)> {
+    let rec_tag = u16::from_ne_bytes(bytes.get(at..at + 2)?.try_into().ok()?);
+    let len = u32::from_ne_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?);
+    Some((rec_tag, usize::try_from(len).ok()?))
+}
+pub enum AuthCall<'a> {
+    Verify {
+        method: &'a str,
+        path: &'a str,
+        authority: &'a str,
+        headers: &'a [(&'a str, &'a [u8])],
+        body: &'a [u8],
+        issued: &'a [u8],
+        flags: u32,
+        now_s: u64,
+    },
+}
+
+pub fn auth(
+    block: &mut [u8],
+    plugin: &'static LinkedPlugin,
+    settings: &[u8],
+    calls: &[AuthCall<'_>],
+    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
+) -> String {
+    let mut log = String::new();
+    let image = Admitted::linked(plugin).expect("a linked image");
+    cross(block, &mut log, "describe", ENTRY_DESCRIBE, |lease| {
+        image.describe(&HOST, lease)
+    });
+    let mut open = |label: &str, flags, log: &mut String| {
+        let (mut inst, mut chain) = (None, None);
+        let mut need = cross(block, log, label, ENTRY_OPEN, |lease| {
+            match image.open::<aw::Marker>(&HOST, settings.to_vec(), flags, lease) {
+                OpenAnswer::Done(status, opened) => {
+                    inst = opened;
+                    status
+                }
+                OpenAnswer::Chain(c) => {
+                    chain = Some(c);
+                    Status::NEED
+                }
+            }
+        });
+        for step in 1..=16 {
+            let Some(c) = chain.as_mut() else { break };
+            let results = answer(&need);
+            let mut done = false;
+            need = cross(
+                block,
+                log,
+                &format!("{label}.{step}"),
+                ENTRY_RESUME,
+                |lease| match c.resume(results, lease) {
+                    Resumed::Need => Status::NEED,
+                    Resumed::Done(status, opened) => {
+                        done = true;
+                        inst = opened;
+                        status
+                    }
+                },
+            );
+            if done {
+                chain = None;
+            }
+        }
+        inst
+    };
+    open("check", OPEN_DRY_RUN, &mut log);
+    let inst = open("open", 0, &mut log);
+    let Some(inst) = inst else { return log };
+    for (n, call) in calls.iter().enumerate() {
+        let AuthCall::Verify {
+            method,
+            path,
+            authority,
+            headers,
+            body,
+            issued,
+            flags,
+            now_s,
+        } = call;
+        let pairs: Vec<Pair<'_>> = headers
+            .iter()
+            .map(|(name, value)| Pair {
+                name: Str::new(name),
+                value: Bytes::new(value),
+            })
+            .collect();
+        let req = aw::AuthReq {
+            flags: *flags,
+            _r: 0,
+            method: Str::new(method),
+            path: Str::new(path),
+            query: Str::new(""),
+            authority: Str::new(authority),
+            headers: Slice::new(&pairs),
+            peer: Str::new("192.0.2.7"),
+            tls_peer_cert: Bytes::new(b""),
+            body: Bytes::new(body),
+            issued: Bytes::new(issued),
+            now_s: *now_s,
+        };
+        cross(
+            block,
+            &mut log,
+            &format!("verify.{n}"),
+            entry_of(aw::slot::verify),
+            |lease| aw::pack::verify(0, &req, |c| inst.call(aw::slot::verify, c, lease)),
+        );
+    }
+    release(ENTRY_CLOSE, inst);
+    log
+}
