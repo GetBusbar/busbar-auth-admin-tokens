@@ -3,12 +3,12 @@
 
 //! The plugin's own settings migration, the pure part: which earlier shape a document is, and what it
 //! refuses (ARC-5: the owner migrates; core never knows the shape). Hashing a literal token and handing
-//! the canonical object back through `Open::settled` run on a real host in the suite
-//! (`auth-admin-tokens-plugin/tests/suite.rs`).
+//! the canonical object back through `Open::settled` run on a real host in the conformance cases
+//! (`testing/conformance/cases.toml`).
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
 use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
-use busbar_plugin_abi::fail::refused;
+use busbar_plugin_sdk::fail::refused;
 
 const DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 const SECRET: &str = "migration-literal-token-canary";

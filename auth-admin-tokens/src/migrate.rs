@@ -16,9 +16,9 @@
 //!   its plain string (the plugin declares `/token` as a `D_REF_PATH`), so it is the same case; an
 //!   unresolved reference object is refused by `open` and accepted by `check`.
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{level, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::host::{level, Digest, Hash, HostExt};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::Fail;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use sonic_rs::{BorrowedRaw, JsonType};
@@ -211,7 +211,7 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
 ///
 /// # Errors
 /// `R_CONFIG` for a shape no earlier release took, or a reference that did not resolve.
-pub(crate) fn convert(h: &Host, settings: &[u8]) -> Result<AdminTokens, Fail> {
+pub(crate) fn convert(h: &impl HostExt, settings: &[u8]) -> Result<AdminTokens, Fail> {
     let (digest, report) = match classify(settings)? {
         Older::Digest(digest) => (
             digest,

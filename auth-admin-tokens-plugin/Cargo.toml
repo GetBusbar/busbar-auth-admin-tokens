@@ -19,9 +19,10 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-auth-admin-tokens = { path = "../auth-admin-tokens" }
-# `export!` is busbar-ffi's, re-exported by the SDK: the cdylib's only busbar edge besides the logic crate.
-busbar-plugin-abi = { workspace = true }
+# `export!` comes from the SDK: the cdylib's only busbar edge besides the logic crate.
+busbar-plugin-sdk = { workspace = true }
+
 
 [dev-dependencies]
-# The one busbar dev-dependency (rule 1b): the safe test host, MemIo, FakeNeeds and the auth suites.
-busbar-plugin-test = { workspace = true }
+# The wire golden recorder (tests/golden) drives this image through its real entries over the SDK host side.
+busbar-auth-admin-tokens = { path = "../auth-admin-tokens", features = ["golden"] }

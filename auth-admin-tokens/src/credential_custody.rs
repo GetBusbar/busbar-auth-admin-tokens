@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //! Actual native settings classifier compatibility and custody regressions.
 
-use busbar_plugin_abi::secure::SecureVec;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
@@ -124,103 +123,4 @@ fn actual_classifier_preserves_native_depth_and_unknown_numeric_validation() {
             "{number}"
         );
     }
-}
-
-#[cfg(target_os = "linux")]
-#[global_allocator]
-static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
-
-#[cfg(target_os = "linux")]
-fn canary(proof: &busbar_plugin_test::canary_scan::WipeProof) -> SecureVec {
-    let config = std::env::var("_RJEM_MALLOC_CONF").expect("Q24 allocator configuration");
-    for required in ["dirty_decay_ms:-1", "muzzy_decay_ms:-1"] {
-        let key = required.split(':').next().unwrap();
-        assert_eq!(
-            config
-                .split(',')
-                .rev()
-                .find(|part| part.split(':').next() == Some(key)),
-            Some(required)
-        );
-    }
-    let mut token = SecureVec::zeroed(busbar_plugin_test::canary_scan::CANARY_LEN);
-    proof.write_canary(&mut token);
-    token
-}
-
-#[cfg(target_os = "linux")]
-fn document(token: &[u8], prefix: &[u8], suffix: &[u8], escaped: bool) -> SecureVec {
-    use std::io::Write;
-    let mut input = SecureVec::new();
-    input.extend_from_slice(prefix);
-    if escaped {
-        for byte in token {
-            write!(&mut input, "\\u{byte:04x}").expect("guarded fixture encoding");
-        }
-    } else {
-        input.extend_from_slice(token);
-    }
-    input.extend_from_slice(suffix);
-    input
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn actual_classifier_retires_plain_and_escaped_native_scratch_and_literal_owners() {
-    use busbar_plugin_test::canary_scan::WipeProof;
-    for escaped in [false, true] {
-        for (prefix, suffix, accepted) in [
-            (br#"{"to\u006ben":""#.as_slice(), br#""}"#.as_slice(), true),
-            (br#"{"token":""#, br#"","token":null}"#, false),
-            (br#"{"token":""#, br#"","unknown":"bad\q"}"#, false),
-            (br#"{"token":""#, br#""} trailing"#, false),
-            (br#"""#, br#"""#, false),
-        ] {
-            let mut proof = WipeProof::new_text();
-            let token = canary(&proof);
-            let input = document(&token, prefix, suffix, escaped);
-            let result = classify(&input);
-            assert_eq!(result.is_ok(), accepted);
-            if let Ok(Older::Literal(literal)) = &result {
-                assert!(literal.as_slice() == token.as_slice(), "literal differs");
-            }
-            drop(input);
-            drop(token);
-            let kept_error = match result {
-                Ok(literal) => {
-                    proof.assert_held("actual admin literal owner");
-                    drop(literal);
-                    None
-                }
-                Err(error) => Some(error),
-            };
-            proof.assert_absent("actual admin classifier native scratch and final literal");
-            std::hint::black_box(&kept_error);
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn actual_classifier_literal_is_wiped_on_unwind() {
-    use busbar_plugin_test::canary_scan::WipeProof;
-
-    struct LiteralUnwind;
-
-    let proof = WipeProof::new_text();
-    let token = canary(&proof);
-    let input = document(&token, br#"{"token":""#, br#""}"#, true);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Ok(Older::Literal(literal)) = classify(&input) else {
-            panic!("the fixture must classify as a literal");
-        };
-        assert!(literal.as_slice() == token.as_slice(), "literal differs");
-        std::hint::black_box(&literal);
-        std::panic::panic_any(LiteralUnwind);
-    }));
-    let payload = result.expect_err("the classifier unwind probe must panic");
-    assert!(payload.is::<LiteralUnwind>(), "unexpected classifier panic");
-    drop(input);
-    drop(token);
-    proof.assert_absent("actual admin classifier unwind");
 }

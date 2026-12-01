@@ -9,4 +9,4 @@
 
 #![deny(missing_docs)]
 
-busbar_plugin_abi::export!(busbar_auth_admin_tokens::PLUGIN);
+busbar_plugin_sdk::export!(busbar_auth_admin_tokens::PLUGIN);
