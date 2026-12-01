@@ -5,9 +5,11 @@
 //! line, the fold over every presented copy, the digest compare. The settings reader stays in the crate
 //! root, outside the marker.
 
-use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, HostExt};
+use busbar_plugin_sdk::host::{CryptoErr, Digest, Hash, HostExt};
 use busbar_plugin_sdk::typed::auth::{Answer, Deny, Now, Request, Verdict as Admit};
-use busbar_plugin_sdk::typed::{failed, Ctx, Fail};
+use busbar_plugin_sdk::typed::{Ctx, Fail};
+
+use crate::cold::{self, NOT_TEXT, NO_TOKEN};
 
 use crate::{Digests, Sha256, ADMIN_TOKENS_PRINCIPAL_ID, AUTHORIZATION_HEADER, BEARER_SCHEME};
 
@@ -22,14 +24,6 @@ pub(crate) fn header_text(value: &[u8]) -> Option<&str> {
     }
     std::str::from_utf8(value).ok()
 }
-
-/// The log line for an `authorization` value that is not header text (never the value).
-pub(crate) const NOT_TEXT: &str =
-    "admin token line authorization is not header text and is read as absent";
-
-/// The log line for a Bearer that carries no token.
-pub(crate) const NO_TOKEN: &str =
-    "admin token line authorization carries no token and is read as absent";
 
 /// The Bearer token off one `authorization` line: the scheme matched case-insensitively, then the
 /// scheme's separator, one or more ASCII spaces (RFC 6750 §2.1), consumed as a run; every token byte
@@ -91,14 +85,7 @@ pub(crate) fn judge<'a>(
         }
     }
     if let Some(error) = digest_error {
-        let code = match error {
-            CryptoErr::Limit => failed::F_LIMIT,
-            _ => failed::F_UNAVAILABLE,
-        };
-        return Err(Fail::failed_because(
-            code,
-            "admin token verification could not compute SHA-256",
-        ));
+        return Err(cold::digest_failed(error));
     }
     Ok(if !presented {
         Verdict::Pass
@@ -148,17 +135,14 @@ pub(crate) fn verify<'w>(
         .filter(|line| line.name.eq_ignore_ascii_case(AUTHORIZATION_HEADER))
         .filter_map(|line| {
             bearer_line(line.value).unwrap_or_else(|absent| {
-                h.log(level::INFO, absent);
+                cold::absent(h, absent);
                 None
             })
         });
     match judge(bearers, |token| token_matches(h, token, digests))? {
         Verdict::Pass => Err(Deny::NotMine.into()),
-        Verdict::Reject => {
-            // Neither the token nor the digest is logged.
-            h.log(level::INFO, "admin token refused: token mismatch");
-            Err(Deny::BadCredential.into())
-        }
+        // Neither the token nor the digest is logged.
+        Verdict::Reject => Err(cold::mismatch(h)),
         Verdict::Identity => {
             let mut id = v.allow(ADMIN_TOKENS_PRINCIPAL_ID)?;
             id.cache_s(0)?;

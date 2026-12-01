@@ -52,6 +52,9 @@ use busbar_plugin_sdk::typed::{refused, Ctx, Describe, Endpoints, Fail, Full, Pl
     )
 )]
 mod verify;
+// The cold sibling of the marked module: the log lines and failures a request raises off its
+// success path, kept out of line and outside the marker.
+mod cold;
 // Load-time only (`open` and `check`), outside the request-path marker.
 mod migrate;
 
