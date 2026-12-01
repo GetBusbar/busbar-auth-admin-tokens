@@ -6,6 +6,7 @@
 //! host) is the conformance runner's, in `testing/conformance/cases.toml`.
 
 use super::*;
+use crate::cold::{NOT_TEXT, NO_TOKEN};
 use crate::verify::*;
 use busbar_plugin_sdk::fail::failed::{F_LIMIT, F_UNAVAILABLE};
 use busbar_plugin_sdk::host::CryptoErr;
