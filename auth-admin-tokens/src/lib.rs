@@ -27,6 +27,7 @@
 //! until the swap. The crate holds no `unsafe`.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 
 use busbar_plugin_sdk::codec;
