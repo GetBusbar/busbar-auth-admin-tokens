@@ -389,3 +389,7 @@ impl Auth for AdminTokens {
 }
 
 busbar_plugin_sdk::typed_plugin!(Auth, AdminTokens, former_names: "admin-tokens");
+
+#[cfg(test)]
+#[path = "tests/rc1_promises.rs"]
+mod rc1_promises;
