@@ -105,7 +105,7 @@ cargo build --release -p busbar-auth-admin-tokens-plugin
 ## Tests
 
 Unit tests are plain `cargo test`. Behaviour through the plugin door (describe, open, verify, the settings
-migrations) is stated as data in `testing/conformance/cases.toml` and run by the engine's
+migrations) is stated as data in `testing/conformance/cases.toml` and run by busbar-release's
 `busbar-plugin-conformance` against the built library:
 
 ```bash
