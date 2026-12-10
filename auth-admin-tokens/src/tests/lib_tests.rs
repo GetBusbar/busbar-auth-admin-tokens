@@ -69,6 +69,17 @@ fn the_bearer_is_read_off_the_authorization_line() {
     assert_eq!(bearer_line(b"Bearer"), Err(NO_TOKEN));
     assert_eq!(bearer_line(b""), Ok(None));
     assert_eq!(bearer_line(b"Bearer \xff"), Err(NOT_TEXT));
+    // The scheme is the whole word before the separator: a word that only starts with, or
+    // contains, `Bearer` is another scheme.
+    for value in [
+        "Bearerx tok",
+        "Bearer-tok",
+        "BearerBearer tok",
+        "Bear tok",
+        "xBearer tok",
+    ] {
+        assert_eq!(bearer_line(value.as_bytes()), Ok(None), "{value:?}");
+    }
 }
 
 /// Bearer consumes the RFC 6750 ASCII-space separator run, not arbitrary token whitespace.
@@ -352,9 +363,12 @@ fn a_document_that_is_not_exactly_the_sha256_object_is_not_canonical() {
     assert_eq!(canonical_digest(&not_utf8), Ok(None));
 }
 
-/// The hand reader agrees with a real JSON parser: every document it admits parses to an object
-/// with exactly one member `sha256` holding a 64 lower-case hex string that is not the empty
-/// token's, and every such document is admitted.
+/// The hand reader agrees with a real JSON parser on these documents: every document it admits
+/// parses to an object with exactly one member `sha256` holding a 64 lower-case hex string that is
+/// not the empty token's. Each fixture inserts its text beside the digest or the key, so the parser
+/// refuses it too; a digest or key spelled with an escape in place of a character is the one shape
+/// the reader refuses and the parser admits (`digest_text`: a value holding a backslash is no
+/// digest), pinned in `a_document_that_is_not_exactly_the_sha256_object_is_not_canonical`.
 #[test]
 fn the_settings_reader_agrees_with_a_json_parser() {
     let h = SECRET_DIGEST;

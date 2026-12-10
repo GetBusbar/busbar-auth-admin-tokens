@@ -35,9 +35,16 @@ fn a_literal_1_5_token_is_classified_and_never_shown() {
         panic!("expected a literal");
     };
     assert_eq!(literal.as_slice(), SECRET.as_bytes());
-    // A refusal never echoes the token.
-    let refusal = classify(b"{\"token\":\"\"}").unwrap_err();
-    assert!(!refusal.text().contains(SECRET));
+    // A refusal never echoes the token: each refused document carries it.
+    for refused in [
+        format!("{{\"token\":\"{SECRET}\",\"extra\":1}}"),
+        format!("{{\"extra\":1,\"token\":\"{SECRET}\"}}"),
+        format!("[\"{SECRET}\"]"),
+        format!("\"{SECRET}\""),
+    ] {
+        let refusal = classify(refused.as_bytes()).unwrap_err();
+        assert!(!refusal.text().contains(SECRET), "{refused}");
+    }
 }
 
 #[test]
