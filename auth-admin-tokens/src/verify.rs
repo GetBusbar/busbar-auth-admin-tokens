@@ -15,14 +15,11 @@ use crate::{Digests, Sha256, ADMIN_TOKENS_PRINCIPAL_ID, AUTHORIZATION_HEADER, BE
 
 /// A field value as header text (as `HeaderValue::to_str`): visible ASCII, space or tab; any other
 /// byte makes the value no text at all.
-pub(crate) fn header_text(value: &[u8]) -> Option<&str> {
-    if !value
+pub(crate) fn header_text(value: &[u8]) -> Option<&[u8]> {
+    value
         .iter()
         .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b))
-    {
-        return None;
-    }
-    std::str::from_utf8(value).ok()
+        .then_some(value)
 }
 
 /// The Bearer token off one `authorization` line: the scheme matched case-insensitively, then the
@@ -31,14 +28,20 @@ pub(crate) fn header_text(value: &[u8]) -> Option<&str> {
 /// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
 /// the log: a value that is not header text, or a Bearer with no token. A token of only spaces and
 /// tabs (the only whitespace header text holds) is blank: no token, never compared.
-pub(crate) fn bearer_line(value: &[u8]) -> Result<Option<&str>, &'static str> {
+pub(crate) fn bearer_line(value: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     let text = header_text(value).ok_or(NOT_TEXT)?;
-    let (scheme, rest) = text.split_once(' ').unwrap_or((text, ""));
-    if !scheme.eq_ignore_ascii_case(BEARER_SCHEME) {
+    let (scheme, rest) = match text.iter().position(|&b| b == b' ') {
+        Some(at) => (&text[..at], &text[at + 1..]),
+        None => (text, &b""[..]),
+    };
+    if !scheme.eq_ignore_ascii_case(BEARER_SCHEME.as_bytes()) {
         return Ok(None);
     }
-    let token = rest.trim_start_matches(' ');
-    if token.bytes().all(|b| b == b' ' || b == b'\t') {
+    let token = match rest.iter().position(|&b| b != b' ') {
+        Some(at) => &rest[at..],
+        None => &b""[..],
+    };
+    if token.iter().all(|&b| b == b' ' || b == b'\t') {
         return Err(NO_TOKEN);
     }
     Ok(Some(token))
@@ -69,8 +72,8 @@ pub(crate) enum Verdict {
 /// the next `admin_auth:` module. The first digest error takes precedence over any credential
 /// verdict after every copy has been evaluated.
 pub(crate) fn judge<'a>(
-    bearers: impl Iterator<Item = &'a str>,
-    mut matches: impl FnMut(&str) -> Result<bool, CryptoErr>,
+    bearers: impl Iterator<Item = &'a [u8]>,
+    mut matches: impl FnMut(&[u8]) -> Result<bool, CryptoErr>,
 ) -> Result<Verdict, Fail> {
     let mut presented = false;
     let mut every = 1u8;
@@ -102,11 +105,11 @@ pub(crate) fn judge<'a>(
 /// the digest could not be computed.
 pub(crate) fn token_matches(
     h: &impl HostExt,
-    token: &str,
+    token: &[u8],
     configured: &Digests,
 ) -> Result<bool, CryptoErr> {
     let mut digest = Digest::empty();
-    h.digest_into(Hash::Sha256, token.as_bytes(), &mut digest)?;
+    h.digest_into(Hash::Sha256, token, &mut digest)?;
     Ok(configured.matches_any(|entry| digest.ct_eq(entry)))
 }
 

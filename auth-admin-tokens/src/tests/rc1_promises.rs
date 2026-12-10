@@ -19,11 +19,13 @@ const NEW_DIGEST: &str = "c44c628c2a69773f33ed14fc8cd3d371c9976215921f21ff34ffcc
 
 /// The digest the host would compute for `token`: the real digest of the two known tokens, and a
 /// digest no setting here holds for any other token.
-fn host_digest(token: &str) -> Sha256 {
-    match token {
-        OLD_TOKEN => digest_bytes(OLD_DIGEST),
-        NEW_TOKEN => digest_bytes(NEW_DIGEST),
-        _ => [0xff; 32],
+fn host_digest(token: &[u8]) -> Sha256 {
+    if token == OLD_TOKEN.as_bytes() {
+        digest_bytes(OLD_DIGEST)
+    } else if token == NEW_TOKEN.as_bytes() {
+        digest_bytes(NEW_DIGEST)
+    } else {
+        [0xff; 32]
     }
 }
 
@@ -35,7 +37,7 @@ fn configured(settings: &str) -> Digests {
 
 /// What the plugin decides for the Bearer tokens presented on one request.
 fn decide(digests: &Digests, bearers: &[&str]) -> Verdict {
-    judge(bearers.iter().copied(), |token| {
+    judge(bearers.iter().map(|token| token.as_bytes()), |token| {
         Ok::<bool, CryptoErr>(digests.matches_any(|entry| *entry == host_digest(token)))
     })
     .expect("the comparisons succeed")

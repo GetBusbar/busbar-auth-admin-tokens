@@ -23,12 +23,12 @@ fn settings_of(d: &str) -> String {
 
 /// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
 /// ([`token_matches`]) needs a host's digest and runs in the conformance cases.
-fn is_secret(token: &str) -> Result<bool, CryptoErr> {
-    Ok(token == "secret")
+fn is_secret(token: &[u8]) -> Result<bool, CryptoErr> {
+    Ok(token == b"secret")
 }
 /// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
-    judge(bearer.into_iter(), is_secret).expect("the comparison succeeds")
+    judge(bearer.map(str::as_bytes).into_iter(), is_secret).expect("the comparison succeeds")
 }
 
 #[test]
@@ -62,13 +62,16 @@ fn non_matching_credentials_of_any_shape_never_identify() {
 
 #[test]
 fn the_bearer_is_read_off_the_authorization_line() {
-    assert_eq!(bearer_line(b"Bearer abc123"), Ok(Some("abc123")));
-    assert_eq!(bearer_line(b"bEaReR abc123"), Ok(Some("abc123")));
+    assert_eq!(bearer_line(b"Bearer abc123"), Ok(Some(&b"abc123"[..])));
+    assert_eq!(bearer_line(b"bEaReR abc123"), Ok(Some(&b"abc123"[..])));
     assert_eq!(bearer_line(b"Basic abc123"), Ok(None));
     assert_eq!(bearer_line(b"Bearer "), Err(NO_TOKEN));
     assert_eq!(bearer_line(b"Bearer"), Err(NO_TOKEN));
     assert_eq!(bearer_line(b""), Ok(None));
     assert_eq!(bearer_line(b"Bearer \xff"), Err(NOT_TEXT));
+    // Non-Bearer lines with invalid header bytes still fail header-text validation first.
+    assert_eq!(bearer_line(b"Basic \xff"), Err(NOT_TEXT));
+    assert_eq!(bearer_line(b"Basic tok\x00en"), Err(NOT_TEXT));
     // The scheme is the whole word before the separator: a word that only starts with, or
     // contains, `Bearer` is another scheme.
     for value in [
@@ -86,7 +89,7 @@ fn the_bearer_is_read_off_the_authorization_line() {
 #[test]
 fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
     for value in ["Bearer secret", "Bearer  secret", "bEaReR    secret"] {
-        assert_eq!(bearer_line(value.as_bytes()), Ok(Some("secret")));
+        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(&b"secret"[..])));
     }
     for value in ["Bearer ", "Bearer    "] {
         assert_eq!(bearer_line(value.as_bytes()), Err(NO_TOKEN), "{value:?}");
@@ -96,7 +99,7 @@ fn the_bearer_consumes_the_scheme_separator_and_preserves_token_bytes() {
     }
     for token in ["a b", "secret ", "\tsecret", "secret\t"] {
         let value = format!("Bearer  {token}");
-        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(token)));
+        assert_eq!(bearer_line(value.as_bytes()), Ok(Some(token.as_bytes())));
     }
 }
 
@@ -113,7 +116,8 @@ fn a_bearer_of_only_spaces_and_tabs_carries_no_token() {
     ] {
         assert_eq!(bearer_line(value.as_bytes()), Err(NO_TOKEN), "{value:?}");
     }
-    assert_eq!(bearer_line(b"Bearer \tx\t"), Ok(Some("\tx\t")));
+    assert_eq!(bearer_line(b"Bearer \tx\t"), Ok(Some(&b"\tx\t"[..])));
+    assert_eq!(bearer_line(b"Bearer   \tx\t "), Ok(Some(&b"\tx\t "[..])));
 }
 
 /// A Bearer whose value is not header text presents nothing, as 1.5.5 read it.
@@ -126,18 +130,30 @@ fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
     ] {
         assert_eq!(bearer_line(value), Err(NOT_TEXT), "{value:?}");
     }
-    assert_eq!(bearer_line(b"Bearer tok\ten"), Ok(Some("tok\ten")));
-    assert_eq!(bearer_line(b"bearer the-token"), Ok(Some("the-token")));
+    assert_eq!(bearer_line(b"Bearer tok\ten"), Ok(Some(&b"tok\ten"[..])));
+    assert_eq!(
+        bearer_line(b"bearer the-token"),
+        Ok(Some(&b"the-token"[..]))
+    );
 }
 
 #[test]
 fn header_text_range_edges() {
     assert_eq!(header_text(&[0x1f]), None);
-    assert_eq!(header_text(&[0x20]), Some(" "));
-    assert_eq!(header_text(&[0x7e]), Some("~"));
+    assert_eq!(header_text(&[0x20]), Some(&b" "[..]));
+    assert_eq!(header_text(&[0x7e]), Some(&b"~"[..]));
     assert_eq!(header_text(&[0x7f]), None);
-    assert_eq!(header_text(b"\t"), Some("\t"));
+    assert_eq!(header_text(b"\t"), Some(&b"\t"[..]));
     assert_eq!(header_text(&[b'a', 0x7f, b'b']), None);
+    for b in 0u8..=u8::MAX {
+        let byte = [b];
+        let valid = b == b'\t' || (0x20..0x7f).contains(&b);
+        assert_eq!(
+            header_text(&byte),
+            valid.then_some(byte.as_slice()),
+            "byte 0x{b:02x}"
+        );
+    }
 }
 
 /// Every presented copy of the Bearer is compared, with no short circuit: the count of compares
@@ -145,11 +161,18 @@ fn header_text_range_edges() {
 #[test]
 fn every_copy_is_compared_with_no_short_circuit() {
     for (bearers, compares) in [
-        (&["secret"][..], 1),
-        (&["wrong"][..], 1),
-        (&["secret", "wrong"][..], 2),
-        (&["wrong", "secret"][..], 2),
-        (&["wrong", "secret", "secret"][..], 3),
+        (&[b"secret".as_slice()][..], 1),
+        (&[b"wrong".as_slice()][..], 1),
+        (&[b"secret".as_slice(), b"wrong".as_slice()][..], 2),
+        (&[b"wrong".as_slice(), b"secret".as_slice()][..], 2),
+        (
+            &[
+                b"wrong".as_slice(),
+                b"secret".as_slice(),
+                b"secret".as_slice(),
+            ][..],
+            3,
+        ),
         (&[][..], 0),
     ] {
         let count = std::cell::Cell::new(0);
@@ -165,7 +188,7 @@ fn every_copy_is_compared_with_no_short_circuit() {
 fn digest_failure_remains_operational_after_all_copies() {
     use CryptoErr::{Bad, Invalid, Limit, Rng, Unavailable};
 
-    let copies = ["first", "second", "third"];
+    let copies: [&[u8]; 3] = [b"first", b"second", b"third"];
     for (comparisons, code) in [
         ([Err(Unavailable), Ok(true), Ok(true)], F_UNAVAILABLE),
         ([Ok(true), Ok(true), Err(Rng)], F_UNAVAILABLE),
@@ -197,9 +220,9 @@ fn digest_failure_remains_operational_after_all_copies() {
 #[test]
 fn a_bearer_on_several_lines_matches_only_if_every_copy_does() {
     for (bearers, identifies) in [
-        (&["secret", "secret"][..], true),
-        (&["secret", "wrong"][..], false),
-        (&["wrong", "secret"][..], false),
+        (&[b"secret".as_slice(), b"secret".as_slice()][..], true),
+        (&[b"secret".as_slice(), b"wrong".as_slice()][..], false),
+        (&[b"wrong".as_slice(), b"secret".as_slice()][..], false),
     ] {
         let verdict = judge(bearers.iter().copied(), is_secret).expect("the comparisons succeed");
         let expected = if identifies {
