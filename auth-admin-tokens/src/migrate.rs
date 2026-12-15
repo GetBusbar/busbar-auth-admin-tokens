@@ -189,7 +189,18 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
         _ => return Err(config_refusal(SETTINGS_SHAPE)),
     };
     match token.kind() {
-        JsonType::Object => return Ok(Older::Reference),
+        JsonType::Object => {
+            let empty_object = token
+                .as_json()
+                .trim()
+                .strip_prefix('{')
+                .and_then(|s| s.strip_suffix('}'))
+                .is_some_and(|s| s.trim().is_empty());
+            if empty_object {
+                return Err(config_refusal(TOKEN_EMPTY));
+            }
+            return Ok(Older::Reference);
+        }
         JsonType::String => {}
         _ => return Err(config_refusal(TOKEN_EMPTY)),
     }
