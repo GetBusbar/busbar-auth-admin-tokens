@@ -29,7 +29,7 @@ Ed25519 key verifies first-party signed tarballs. Use `busbar --list-plugins` to
 tarballs in the plugins directory from their manifests (it loads nothing and also lists untrusted or
 invalid tarballs), and use `busbar --validate` to check a configuration. See
 [docs/plugins.md](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md) and
-[docs/verify.md](https://github.com/GetBusbar/busbar/blob/dev/docs/verify.md).
+[docs/verify.md](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md).
 
 ## Configuration
 
@@ -166,7 +166,7 @@ upstream whatever the verdict.
 - **No `unsafe`.** Both crates are `#![forbid(unsafe_code)]`. The cdylib exports exactly one symbol,
   `busbar_plugin`.
 - **Signed distribution.** First-party tarballs are verified against Busbar's embedded release key.
-  See [docs/verify.md](https://github.com/GetBusbar/busbar/blob/dev/docs/verify.md).
+  See [docs/verify.md](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md).
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
