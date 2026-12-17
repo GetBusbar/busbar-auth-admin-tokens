@@ -4,7 +4,7 @@
 
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
-use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
+use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_NOT_HEADER_TEXT};
 use crate::{digest_bytes, is_digest, Sha256, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -34,12 +34,24 @@ fn previous(settings: &[u8]) -> Outcome {
     let (1, Some(token)) = (members.len(), value.get("token")) else {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());
     };
-    if token.is_object() {
-        return Outcome::Reference;
+    if let Some(reference) = token.as_object() {
+        return if reference.is_empty() {
+            Outcome::Refused(TOKEN_EMPTY.to_owned())
+        } else {
+            Outcome::Reference
+        };
     }
     match token.as_str() {
-        Some(text) if !text.trim().is_empty() => Outcome::Literal(text.as_bytes().to_vec()),
-        _ => Outcome::Refused(TOKEN_EMPTY.to_owned()),
+        Some(text) if text.trim().is_empty() => Outcome::Refused(TOKEN_EMPTY.to_owned()),
+        Some(text)
+            if text
+                .bytes()
+                .all(|b| b == b'\t' || (0x20..0x7f).contains(&b)) =>
+        {
+            Outcome::Literal(text.as_bytes().to_vec())
+        }
+        Some(_) => Outcome::Refused(TOKEN_NOT_HEADER_TEXT.to_owned()),
+        None => Outcome::Refused(TOKEN_EMPTY.to_owned()),
     }
 }
 
@@ -63,6 +75,9 @@ fn actual_classifier_preserves_native_members_first_keys_shapes_and_full_documen
         br#"{"token":"first","token":{"file":"path"}}"#,
         br#"{"token":{"env":"X"}}"#,
         br#"{"token":{"any":[null,1,"x"]}}"#,
+        br#"{"token":{}}"#,
+        b"{\"token\":{ \n\t}}",
+        br#"{"token":"a\u0062\t~"}"#,
         br#"{"token":"literal","unknown":"bad\q"}"#,
         br#"{"token":null,"unknown":"bad\q"}"#,
         br#"{"token":null} trailing"#,

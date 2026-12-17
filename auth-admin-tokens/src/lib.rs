@@ -30,6 +30,8 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 
+use std::borrow::Cow;
+
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::typed::auth::{
     Answer, Auth, DescribeAuth, Facts, Methods, Now, Request, Verdict as Admit,
@@ -155,6 +157,7 @@ pub(crate) fn canonical_digest(settings: &[u8]) -> Result<Option<Sha256>, &'stat
     let Some(text) = digest_text(settings) else {
         return Ok(None);
     };
+    let text = &*text;
     if !is_digest(text) {
         return Err(NOT_A_DIGEST);
     }
@@ -223,7 +226,8 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
         entries: [[0; 32]; MAX_DIGESTS],
         len: 0,
     };
-    for text in texts {
+    for text in &texts {
+        let text = &**text;
         if !is_digest(text) {
             return Err(NOT_A_DIGEST);
         }
@@ -240,20 +244,11 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
     Ok(Some(digests))
 }
 
-/// The texts of a list member's string entries, borrowed out of `settings`, when the document is
-/// exactly `{"sha256": ["<value>", ...]}` (JSON whitespace between tokens) and nothing else. As in
-/// [`digest_text`], a value is the text up to the next quote. Any other entry (a number, a nested
-/// list) leaves the document unmatched. More than [`MAX_DIGESTS`] + 1 entries are not collected.
-fn digest_list_text(settings: &[u8]) -> Option<Vec<&str>> {
-    let mut rest = std::str::from_utf8(settings)
-        .ok()?
-        .trim_start_matches(json_space)
-        .strip_prefix('{')?
-        .trim_start_matches(json_space)
-        .strip_prefix("\"sha256\"")?
-        .trim_start_matches(json_space)
-        .strip_prefix(':')?
-        .trim_start_matches(json_space)
+/// The list entries, decoded as [`json_string`], when the document is exactly `{"sha256": ["<value>",
+/// ...]}` (JSON whitespace between tokens). Any other entry (a number, a nested list) leaves it
+/// unmatched. More than [`MAX_DIGESTS`] + 1 entries are not collected.
+fn digest_list_text(settings: &[u8]) -> Option<Vec<Cow<'_, str>>> {
+    let mut rest = sha256_member(settings)?
         .strip_prefix('[')?
         .trim_start_matches(json_space);
     let mut texts = Vec::new();
@@ -261,7 +256,7 @@ fn digest_list_text(settings: &[u8]) -> Option<Vec<&str>> {
         rest = after;
     } else {
         loop {
-            let (value, after) = rest.strip_prefix('"')?.split_once('"')?;
+            let (value, after) = json_string(rest)?;
             if texts.len() <= MAX_DIGESTS {
                 texts.push(value);
             }
@@ -285,23 +280,95 @@ const fn json_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-/// The text of the one member's value, borrowed out of `settings`, when the document is exactly
-/// `{"sha256": "<value>"}` (JSON whitespace between tokens) and nothing else. The value is the text
-/// up to the next quote: a value holding a backslash or a control character is no digest, so the
-/// caller's digest check refuses it, and an escaped quote ends the value early and leaves the rest
-/// of the document unmatched.
-fn digest_text(settings: &[u8]) -> Option<&str> {
+/// The text after `{"sha256":` (JSON whitespace between tokens, and the key spelled with or without
+/// escapes, as the schema reads it), trimmed of leading JSON whitespace.
+fn sha256_member(settings: &[u8]) -> Option<&str> {
     let rest = std::str::from_utf8(settings)
         .ok()?
         .trim_start_matches(json_space)
         .strip_prefix('{')?
-        .trim_start_matches(json_space)
-        .strip_prefix("\"sha256\"")?
-        .trim_start_matches(json_space)
-        .strip_prefix(':')?
-        .trim_start_matches(json_space)
-        .strip_prefix('"')?;
-    let (value, rest) = rest.split_once('"')?;
+        .trim_start_matches(json_space);
+    let (key, rest) = json_string(rest)?;
+    if key != "sha256" {
+        return None;
+    }
+    Some(
+        rest.trim_start_matches(json_space)
+            .strip_prefix(':')?
+            .trim_start_matches(json_space),
+    )
+}
+
+/// The JSON string opening `text` and the text after its closing quote. A value with no backslash is
+/// borrowed as written; an escaped one is decoded as a JSON parser decodes it, or kept raw if it does
+/// not decode, so the caller's digest check refuses it.
+fn json_string(text: &str) -> Option<(Cow<'_, str>, &str)> {
+    let body = text.strip_prefix('"')?.as_bytes();
+    let mut at = 0;
+    while *body.get(at)? != b'"' {
+        at += if body[at] == b'\\' { 2 } else { 1 };
+    }
+    // `body[at]` is the closing quote, so `text[..at + 2]` is the whole quoted string.
+    let (quoted, rest) = text.split_at(at + 2);
+    let value = &quoted[1..=at];
+    if !value.contains('\\') {
+        return Some((Cow::Borrowed(value), rest));
+    }
+    let decoded = unescape(value).map_or(Cow::Borrowed(value), Cow::Owned);
+    Some((decoded, rest))
+}
+
+/// `value` with its RFC 8259 escapes decoded (a `\u` surrogate pair joined), or `None` for an escape
+/// JSON does not allow or a lone surrogate.
+fn unescape(value: &str) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    let hex4 = |chars: &mut std::str::Chars<'_>| -> Option<u32> {
+        let digits = chars.as_str().get(..4)?;
+        let unit = u32::from_str_radix(digits, 16).ok()?;
+        chars.nth(3);
+        digits
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit())
+            .then_some(unit)
+    };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        out.push(match chars.next()? {
+            c @ ('"' | '\\' | '/') => c,
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                let high = hex4(&mut chars)?;
+                if (0xd800..0xdc00).contains(&high) {
+                    let low = chars.as_str().strip_prefix("\\u")?;
+                    chars = low.chars();
+                    let low = hex4(&mut chars)?;
+                    if !(0xdc00..0xe000).contains(&low) {
+                        return None;
+                    }
+                    char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00))?
+                } else {
+                    char::from_u32(high)?
+                }
+            }
+            _ => return None,
+        });
+    }
+    Some(out)
+}
+
+/// The text of the one member's value, decoded as [`json_string`], when the document is exactly
+/// `{"sha256": "<value>"}` (JSON whitespace between tokens) and nothing else. A value holding a
+/// control character or an escape that does not decode is no digest, so the caller refuses it.
+fn digest_text(settings: &[u8]) -> Option<Cow<'_, str>> {
+    let (value, rest) = json_string(sha256_member(settings)?)?;
     rest.trim_start_matches(json_space)
         .strip_prefix('}')?
         .trim_start_matches(json_space)

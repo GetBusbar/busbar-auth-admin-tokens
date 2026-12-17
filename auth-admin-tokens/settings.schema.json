@@ -38,7 +38,7 @@
         "token": {
           "type": "string",
           "minLength": 1,
-          "pattern": "[^\t\n\u000b\f\r \u0085   -     　]",
+          "pattern": "^[\t -~]*[!-~][\t -~]*$",
           "writeOnly": true
         }
       },
@@ -48,7 +48,7 @@
     {
       "type": "string",
       "writeOnly": true,
-      "pattern": "^\\s*[0-9a-fA-F]{64}\\s*$",
+      "pattern": "^[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*[0-9a-fA-F]{64}[\t\n\u000b\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*$",
       "not": {
         "pattern": "[eE]3[bB]0[cC]44298[fF][cC]1[cC]149[aA][fF][bB][fF]4[cC]8996[fF][bB]92427[aA][eE]41[eE]4649[bB]934[cC][aA]495991[bB]7852[bB]855"
       }
