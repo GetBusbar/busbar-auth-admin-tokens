@@ -369,7 +369,9 @@ fn a_document_that_is_not_exactly_the_sha256_object_is_not_canonical() {
         format!("\u{a0}{{\"sha256\":\"{h}\"}}"),
         format!("{{\"sha256\":\"{h}\",\"x\":\"{h}\"}}"),
         format!("{{\"x\":\"{h}\",\"sha256\":\"{h}\"}}"),
-        format!("{{\"sha\\u0032\\u0035\\u0036\":\"{h}\"}}"),
+        format!("{{\"sha\\u0032\\u0035\\u0036x\":\"{h}\"}}"),
+        format!("{{\"sha256\\\"\":\"{h}\"}}"),
+        format!("{{\"sha256\":\"{h}\\\"}}"),
         format!("{{\"sha256\":{h}}}"),
         "{\"sha256\":123}".to_string(),
         format!("{{\"sha256\":{{\"v\":\"{h}\"}}}}"),
@@ -386,12 +388,43 @@ fn a_document_that_is_not_exactly_the_sha256_object_is_not_canonical() {
     assert_eq!(canonical_digest(&not_utf8), Ok(None));
 }
 
+/// A key or digest spelled with JSON escapes reads as the characters they decode to, as the schema
+/// (and any JSON parser) reads it: the same document serialized differently opens the same way.
+#[test]
+fn an_escaped_key_or_digest_reads_as_its_decoded_text() {
+    let h = SECRET_DIGEST;
+    let want = digest_bytes(h);
+    let escaped = format!("\\u{:04x}{}", h.as_bytes()[0], &h[1..]);
+    for settings in [
+        format!("{{\"sha\\u0032\\u0035\\u0036\":\"{h}\"}}"),
+        format!("{{\"\\u0073ha256\":\"{h}\"}}"),
+        format!("{{\"sha256\":\"{escaped}\"}}"),
+        format!("{{\"sha256\":\"{}\\u0062{}\"}}", &h[..1], &h[2..]),
+        format!("{{\"sh\\u0061256\":\"{escaped}\"}}"),
+    ] {
+        assert_eq!(
+            canonical_digest(settings.as_bytes()),
+            Ok(Some(want)),
+            "{settings:?}"
+        );
+    }
+    let b = "1".repeat(64);
+    let list = format!(
+        "{{\"sha\\u0032\\u0035\\u0036\":[\"{escaped}\",\"\\u0031{}\"]}}",
+        &b[1..]
+    );
+    let read = canonical_digests(list.as_bytes()).map(|d| d.map(|d| d.as_slice().to_vec()));
+    assert_eq!(read, Ok(Some(vec![want, digest_bytes(&b)])));
+    let duplicate = format!("{{\"sha256\":[\"{h}\",\"{escaped}\"]}}");
+    assert_eq!(
+        canonical_digests(duplicate.as_bytes()).err(),
+        Some(DUPLICATE_DIGEST)
+    );
+}
+
 /// The hand reader agrees with a real JSON parser on these documents: every document it admits
 /// parses to an object with exactly one member `sha256` holding a 64 lower-case hex string that is
-/// not the empty token's. Each fixture inserts its text beside the digest or the key, so the parser
-/// refuses it too; a digest or key spelled with an escape in place of a character is the one shape
-/// the reader refuses and the parser admits (`digest_text`: a value holding a backslash is no
-/// digest), pinned in `a_document_that_is_not_exactly_the_sha256_object_is_not_canonical`.
+/// not the empty token's, and every escape decodes as the parser decodes it.
 #[test]
 fn the_settings_reader_agrees_with_a_json_parser() {
     let h = SECRET_DIGEST;
@@ -434,6 +467,9 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     }
     documents.push(settings_of(EMPTY_TOKEN_SHA256));
     documents.push(settings_of(h));
+    documents.push(format!("{{\"sha\\u0032\\u0035\\u0036\":\"{h}\"}}"));
+    documents.push(format!("{{\"sha256\":\"\\u0032{}\"}}", &h[1..]));
+    documents.push(format!("{{\"sha256\":\"{}\\u0062{}\"}}", &h[..1], &h[2..]));
     for settings in documents {
         let ours = canonical_digest(settings.as_bytes()).ok().flatten();
         assert_eq!(ours, parsed(settings.as_bytes()), "{settings:?}");

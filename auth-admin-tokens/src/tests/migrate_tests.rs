@@ -6,7 +6,7 @@
 //! the canonical object back through `Open::settled` run on a real host in the conformance cases
 //! (`testing/conformance/cases.toml`).
 
-use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY};
+use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_NOT_HEADER_TEXT};
 use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
 use busbar_plugin_sdk::fail::refused;
 
@@ -81,6 +81,9 @@ fn settings_that_are_no_known_shape_are_refused_with_a_named_text() {
         (r#"{"token":""}"#, TOKEN_EMPTY),
         (r#"{"token":7}"#, TOKEN_EMPTY),
         (r#"{"token":null}"#, TOKEN_EMPTY),
+        (r#"{"token":{}}"#, TOKEN_EMPTY),
+        (r#"{"token":{ }}"#, TOKEN_EMPTY),
+        ("{\"token\":{\n\t}}", TOKEN_EMPTY),
         (r#"{"token":"a","extra":1}"#, SETTINGS_SHAPE),
         (r#"{"sha256":"not-a-digest"}"#, SETTINGS_SHAPE),
         ("[1]", SETTINGS_SHAPE),
@@ -147,14 +150,38 @@ fn a_literal_token_with_content_is_still_accepted_unchanged() {
     for (doc, want) in [
         (format!("{{\"token\":\"{SECRET}\"}}"), SECRET.to_owned()),
         (
-            format!("{{\"token\":\" \\t{SECRET}\\n\"}}"),
-            format!(" \t{SECRET}\n"),
+            format!("{{\"token\":\" \\t{SECRET}\\t\"}}"),
+            format!(" \t{SECRET}\t"),
         ),
         (r#"{"token":" x "}"#.to_owned(), " x ".to_owned()),
+        (
+            r#"{"token":"~!a\"b\\c"}"#.to_owned(),
+            "~!a\"b\\c".to_owned(),
+        ),
     ] {
         let Older::Literal(literal) = classify(doc.as_bytes()).unwrap() else {
             panic!("expected a literal: {doc}");
         };
         assert_eq!(literal.as_slice(), want.as_bytes(), "{doc}");
+    }
+}
+
+/// A literal holding a byte header text cannot carry is refused, never migrated to a digest no
+/// Bearer could match; the refusal never echoes the token.
+#[test]
+fn a_literal_token_no_bearer_can_carry_is_refused() {
+    for doc in [
+        format!("{{\"token\":\"{SECRET}\\n\"}}"),
+        format!("{{\"token\":\"{SECRET}\\r\\n\"}}"),
+        format!("{{\"token\":\"{SECRET}\\u0000\"}}"),
+        format!("{{\"token\":\"{SECRET}\\u007f\"}}"),
+        format!("{{\"token\":\"{SECRET}\\u00e9\"}}"),
+        format!("{{\"token\":\"\\ufeff{SECRET}\"}}"),
+        format!("{{\"token\":\"{SECRET}\\ud83d\\ude04\"}}"),
+    ] {
+        let refusal = classify(doc.as_bytes()).unwrap_err();
+        assert_eq!(refusal.code(), refused::R_CONFIG, "{doc}");
+        assert_eq!(refusal.text(), TOKEN_NOT_HEADER_TEXT, "{doc}");
+        assert!(!refusal.text().contains(SECRET), "{doc}");
     }
 }

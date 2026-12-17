@@ -60,6 +60,30 @@ fn the_schema_and_the_reader_agree_on_the_canonical_object() {
     }
 }
 
+/// The canonical object spelled with JSON escapes in its key or digest is one the schema and the
+/// reader both take, or both refuse, exactly as its unescaped spelling.
+#[test]
+fn the_schema_and_the_reader_agree_on_escaped_spellings() {
+    let validator = validator();
+    let tail = "a".repeat(63);
+    for (settings, accepted) in [
+        (format!(r#"{{"sha\u0032\u0035\u0036":"a{tail}"}}"#), true),
+        (format!(r#"{{"sha256":"\u0061{tail}"}}"#), true),
+        (format!(r#"{{"sha256":["\u0061{tail}","b{tail}"]}}"#), true),
+        (format!(r#"{{"sha256":"\u0041{tail}"}}"#), false),
+        (format!(r#"{{"sha256":["a{tail}","\u0061{tail}"]}}"#), false),
+        (format!(r#"{{"sha256x":"a{tail}"}}"#), false),
+    ] {
+        assert_eq!(
+            schema_accepts(&validator, settings.as_bytes()),
+            accepted,
+            "schema: {settings}"
+        );
+        let read = matches!(canonical_digests(settings.as_bytes()), Ok(Some(_)));
+        assert_eq!(read, accepted, "reader: {settings}");
+    }
+}
+
 #[test]
 fn the_schema_admits_the_earlier_shapes_migrate_reads() {
     let validator = validator();
@@ -89,8 +113,9 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
     }
 }
 
-/// A 1.5 `token` that trims to empty (Rust's Unicode whitespace) is refused by both the schema and
-/// `classify`; one holding any other character is admitted by both, its whitespace kept.
+/// A 1.5 `token` that trims to empty (Rust's Unicode whitespace) or holds a byte that is not header
+/// text is refused by both the schema and `classify`; a header-text token with a visible character is
+/// admitted by both, its spaces and tabs kept.
 #[test]
 fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
     let validator = validator();
@@ -104,8 +129,14 @@ fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
         ("\u{202f}\u{205f}\u{3000}", false),
         (" x ", true),
         ("\tx", true),
-        ("\u{feff}", true),
-        ("\u{200b}", true),
+        ("~!\"\\", true),
+        ("\u{feff}", false),
+        ("\u{200b}", false),
+        ("x\n", false),
+        ("x\r", false),
+        ("x\u{0}", false),
+        ("x\u{7f}", false),
+        ("x\u{e9}", false),
         ("operator-token", true),
     ] {
         let bytes = sonic_rs::to_vec(&json!({ "token": token })).expect("settings JSON");
@@ -118,6 +149,35 @@ fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
             migrate::classify(&bytes).is_ok(),
             accepted,
             "classify: {token:?}"
+        );
+    }
+}
+
+/// A bare digest is padded only with what `str::trim` strips (Rust's Unicode whitespace): the schema's
+/// explicit class agrees with `classify` where ECMAScript `\s` would not (U+0085, U+FEFF).
+#[test]
+fn the_schema_and_classify_agree_on_bare_digest_padding() {
+    let validator = validator();
+    let digest = "a".repeat(DIGEST_HEX_LEN);
+    for (pad, accepted) in [
+        (" \t\n\r\u{b}\u{c}", true),
+        ("\u{85}", true),
+        ("\u{a0}\u{1680}\u{2000}\u{200a}", true),
+        ("\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}", true),
+        ("\u{feff}", false),
+        ("\u{200b}", false),
+        ("\u{180e}", false),
+    ] {
+        let bytes = sonic_rs::to_vec(&format!("{pad}{digest}{pad}")).expect("settings JSON");
+        assert_eq!(
+            schema_accepts(&validator, &bytes),
+            accepted,
+            "schema: {pad:?}"
+        );
+        assert_eq!(
+            migrate::classify(&bytes).is_ok(),
+            accepted,
+            "classify: {pad:?}"
         );
     }
 }
