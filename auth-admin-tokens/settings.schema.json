@@ -38,7 +38,7 @@
         "token": {
           "type": "string",
           "minLength": 1,
-          "pattern": "^[\t -~]*[!-~][\t -~]*$",
+          "pattern": "^(\t[\t ]*)?[!-~][\t -~]*$",
           "writeOnly": true
         }
       },

@@ -364,9 +364,20 @@ name = "refused: empty token"
 bag = '{"token":""}'
 expect = { refused = "R_CONFIG" }
 
+# Smoke test (R_CONFIG); regression check for empty-object classification lives in migrate_tests.rs.
+[[migrate]]
+name = "refused: empty secret reference object"
+bag = '{"token":{}}'
+expect = { refused = "R_CONFIG" }
+
 [[migrate]]
 name = "refused: blank token (spaces)"
 bag = '{"token":"   "}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: Bearer separators would consume the token's leading space"
+bag = '{"token":" the-operator-token"}'
 expect = { refused = "R_CONFIG" }
 
 [[migrate]]

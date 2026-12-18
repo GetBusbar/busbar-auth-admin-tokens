@@ -114,9 +114,9 @@ never includes the token.
   that reaches it unresolved, because there is no token to hash. An empty object
   (`{ "token": {} }`) and any other non-string value are refused.
 
-Existing `sha256` objects are loaded as written, with no conversion. Because the Bearer parser
-consumes the full run of ASCII spaces after the scheme, a migrated token that starts with an ASCII
-space can never be presented. Rotate such a token to one generated as shown above. For
+Migration also refuses a literal or resolved token that starts with an ASCII space. The Bearer
+parser consumes all such spaces after the scheme. Rotate the token and set `sha256` to the new
+token's digest. Existing `sha256` objects are loaded as written, with no conversion. For
 release-to-release changes, see the
 [1.6 migration guide](https://getbusbar.com/docs/migration-1-6/).
 
