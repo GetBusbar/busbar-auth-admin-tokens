@@ -62,7 +62,9 @@ The settings document is an object with exactly one member. No other key is acce
 |---|---|---|---|
 | `sha256` | string, or array of strings | yes | Each digest must be exactly 64 lowercase hex characters (`^[0-9a-f]{64}$`). An array must hold 1 to 8 distinct digests. The digest of the empty token (`e3b0c442…b855`) is refused. |
 
-Every refusal is reported as a configuration error, and the message never echoes the supplied value.
+The key and digests may use JSON string escapes (`\u0061` for `a`); they are read as decoded, as the
+schema reads them. Every refusal is reported as a configuration error, and the message never echoes
+the supplied value.
 The schema embedded in the plugin's describe answer
 ([`auth-admin-tokens/settings.schema.json`](auth-admin-tokens/settings.schema.json)) marks every value
 `writeOnly`.
@@ -103,7 +105,9 @@ never includes the token.
   digest of the empty token is refused.
 - **`{ "token": ... }` object.** This must be the object's only member. A string token is replaced
   by its SHA-256 digest, hashed over every byte of the string. An empty string, or one of only
-  whitespace, is refused. An object at `token` is treated as a secret reference: the plugin declares
+  whitespace, is refused. So is a string holding any character an `Authorization` header cannot
+  carry (anything but tab and printable ASCII, such as a newline or a non-ASCII character), since no
+  request could ever present it. An object at `token` is treated as a secret reference: the plugin declares
   `/token` as a secret-reference path, so Busbar resolves `{ env: ... }` or `{ file: ... }` to a
   string before the plugin opens. `check` (`busbar --validate`) accepts any non-empty object at
   `token` without validating its reference fields, and hashes nothing. `open` refuses any object

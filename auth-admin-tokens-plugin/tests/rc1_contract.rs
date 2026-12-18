@@ -17,6 +17,8 @@ const TOK: &str =
 
 const ID_SUBJECT: u16 = 0x0050;
 const FACT: u16 = 0x0006;
+const FAIL: u16 = 0x0002;
+const BAD_CREDENTIAL: u32 = 0x101;
 const STRIP: u16 = 0x0103;
 const D_CARRIER: u16 = 0x0187;
 const F_CACHE_S: u32 = 0x100;
@@ -120,8 +122,14 @@ fn authorization_line_is_a_declared_carrier_and_the_plugin_writes_no_strip() {
 fn a_wrong_token_fails_closed_with_no_identity_and_never_echoes_the_token() {
     let wire = wire();
     let (status, bytes) = line(&wire, "verify.1");
-    assert_ne!(status, 0, "a wrong token is refused");
-    assert!(frames(&bytes).iter().all(|(tag, _)| *tag != ID_SUBJECT));
+    assert_eq!(status, 1, "a wrong token is refused");
+    let recs = frames(&bytes);
+    // One FAIL record whose code is BAD_CREDENTIAL (terminal), not NOT_MINE (another scheme).
+    assert_eq!(recs.len(), 1, "the refusal record only");
+    assert_eq!(recs[0].0, FAIL);
+    let code = u32::from_ne_bytes(recs[0].1[4..8].try_into().expect("code"));
+    assert_eq!(code, BAD_CREDENTIAL, "a wrong token is a bad credential");
+    assert!(recs.iter().all(|(tag, _)| *tag != ID_SUBJECT));
     assert!(!contains(&bytes, b"wrong-secret-value"));
     assert!(!wire.contains(
         &"wrong-secret-value"

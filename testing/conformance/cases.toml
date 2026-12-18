@@ -384,6 +384,17 @@ name = "refused: token is an array of blanks"
 bag = '{"token":["   "]}'
 expect = { refused = "R_CONFIG" }
 
+# A literal no Bearer could carry (a byte that is not header text) is refused, never migrated to a dead digest.
+[[migrate]]
+name = "refused: token holds a newline"
+bag = '{"token":"the-operator-token\n"}'
+expect = { refused = "R_CONFIG" }
+
+[[migrate]]
+name = "refused: token holds a non-ASCII character"
+bag = '{"token":"the-operator-token\u00e9"}'
+expect = { refused = "R_CONFIG" }
+
 [[migrate]]
 name = "refused: bare string that is not a digest"
 bag = '"not-a-digest"'
