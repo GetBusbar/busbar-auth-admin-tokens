@@ -87,7 +87,7 @@ fn actual_classifier_preserves_native_members_first_keys_shapes_and_full_documen
         br#"{"token":"\t"}"#,
         br#"{"token":"\n \t"}"#,
         br#"{"token":"\u00a0\u2003"}"#,
-        br#"{"token":" x "}"#,
+        br#"{"token":"\t x "}"#,
         br#"{"token":["   "]}"#,
         br#"{"token":null}"#,
         br#"{"token":false}"#,

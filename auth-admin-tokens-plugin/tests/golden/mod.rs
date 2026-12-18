@@ -80,8 +80,10 @@ impl HostCrypto for Fixed {
 
 static HOST: Host = host::<Fixed>();
 
-/// The answer block every crossing writes into (16 MiB, the reply cap).
-const MAX_OUT: usize = 16 << 20;
+/// Allocate the reply cap once for all crossings in a test.
+pub fn answer_block() -> Vec<u8> {
+    vec![0; 16 << 20]
+}
 
 /// The instance slot every crossing runs as. Core runs each entry under the SDK's entry guard
 /// (`entry::guard_fixed`, IF §10.7): the slot is the thread's entry owner for the call, so host `random` and
@@ -94,19 +96,21 @@ fn entry_of(slot: usize) -> u8 {
 }
 
 /// One crossing, recorded as a line: `f` runs as entry `entry_index` of [`SLOT`] inside the entry guard, over a
-/// MAX_OUT answer block. Returns its answer bytes.
+/// reusable answer block. Returns its answer bytes.
 fn cross(
+    block: &mut [u8],
     log: &mut String,
     label: &str,
     entry_index: u8,
     f: impl FnOnce(&mut OutLease) -> Status,
 ) -> Vec<u8> {
-    let mut block = vec![0; MAX_OUT];
-    let (status, bytes) = entry::guard_fixed(SLOT, entry_index, &mut block, |lease| {
+    let (status, bytes) = entry::guard_fixed(SLOT, entry_index, block, |lease| {
         let status = f(lease);
         (status, lease.with_answer(<[u8]>::to_vec))
     })
     .expect("the entry guard ran");
+    // A fixed lease leaves its answer in the caller's storage.
+    block[..bytes.len()].fill(0);
     let _ = write!(log, "{label} {} ", status.0);
     for b in &recorded(label, &bytes) {
         let _ = write!(log, "{b:02x}");
@@ -165,6 +169,7 @@ pub enum AuthCall<'a> {
 /// An auth image's transcript: describe; check, then open, with `settings`; then each verify of `calls`, answering each
 /// NEED step of an open that asks NEEDs with `answer(need records)`.
 pub fn auth(
+    block: &mut [u8],
     plugin: &'static LinkedPlugin,
     settings: &[u8],
     calls: &[AuthCall<'_>],
@@ -172,12 +177,12 @@ pub fn auth(
 ) -> String {
     let mut log = String::new();
     let image = Admitted::linked(plugin).expect("a linked image");
-    cross(&mut log, "describe", ENTRY_DESCRIBE, |lease| {
+    cross(block, &mut log, "describe", ENTRY_DESCRIBE, |lease| {
         image.describe(&HOST, lease)
     });
-    let open = |label: &str, flags, log: &mut String, answer: &mut dyn FnMut(&[u8]) -> Vec<u8>| {
+    let mut open = |label: &str, flags, log: &mut String| {
         let (mut inst, mut chain) = (None, None);
-        let mut need = cross(log, label, ENTRY_OPEN, |lease| {
+        let mut need = cross(block, log, label, ENTRY_OPEN, |lease| {
             match image.open::<aw::Marker>(&HOST, settings.to_vec(), flags, lease) {
                 OpenAnswer::Done(status, opened) => {
                     inst = opened;
@@ -194,6 +199,7 @@ pub fn auth(
             let results = answer(&need);
             let mut done = false;
             need = cross(
+                block,
                 log,
                 &format!("{label}.{step}"),
                 ENTRY_RESUME,
@@ -212,8 +218,8 @@ pub fn auth(
         }
         inst
     };
-    open("check", OPEN_DRY_RUN, &mut log, &mut answer);
-    let inst = open("open", 0, &mut log, &mut answer);
+    open("check", OPEN_DRY_RUN, &mut log);
+    let inst = open("open", 0, &mut log);
     let Some(inst) = inst else { return log };
     for (n, call) in calls.iter().enumerate() {
         let AuthCall::Verify {
@@ -248,6 +254,7 @@ pub fn auth(
             now_s: *now_s,
         };
         cross(
+            block,
             &mut log,
             &format!("verify.{n}"),
             entry_of(aw::slot::verify),

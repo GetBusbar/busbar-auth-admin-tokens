@@ -12,7 +12,7 @@
 //! - the bare digest string, the 64-hex JSON string this plugin took before the object (surrounding
 //!   whitespace and either case were accepted, so both are normalized);
 //! - a 1.5 `token`: a literal string, replaced by its SHA-256 digest (the literal is never logged).
-//!   A literal holding a byte that is not header text is refused: no Bearer could present it.
+//!   A literal starting with a space or holding a byte outside header text cannot be presented.
 //!   A 1.5 `token` given as a secret reference (`{env: ..}`, `{file: ..}`) arrives here resolved to
 //!   its plain string (the plugin declares `/token` as a `D_REF_PATH`), so it is the same case; an
 //!   unresolved reference object is refused by `open` and accepted by `check`.
@@ -39,6 +39,11 @@ pub(crate) const TOKEN_REFERENCE: &str = "settings.token: the admin token is a s
 /// trimmed to empty on boot and reload.
 pub(crate) const TOKEN_EMPTY: &str = "settings.token: the admin token must be a nonempty string \
                                      with at least one non-whitespace character";
+
+/// A leading ASCII space would be consumed as part of the Bearer separator.
+pub(crate) const TOKEN_LEADING_SPACE: &str =
+    "settings.token: the admin token cannot start with an ASCII space: rotate it and set \
+     settings.sha256 to the new token's digest";
 
 /// The refusal of a `token` literal holding a byte an `Authorization` header cannot carry (only tab
 /// and visible ASCII or space are header text), so no request could ever present it.
@@ -215,11 +220,11 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
     let mut selected = SecureVec::zeroed(raw.len());
     let literal: &str = sonic_rs::from_slice_borrowed(raw, &mut selected)
         .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
-    // A blank literal is refused as 1.5.5 refused it; one holding a byte header text cannot carry
-    // (a newline, any non-ASCII) could never be presented as a Bearer. Otherwise the literal itself,
-    // not its trimmed form, is what a usable token hashes.
+    // Keep the blank-token diagnostic and hash every byte of a usable literal.
     if literal.trim().is_empty() {
         Err(config_refusal(TOKEN_EMPTY))
+    } else if literal.starts_with(' ') {
+        Err(config_refusal(TOKEN_LEADING_SPACE))
     } else if crate::verify::header_text(literal.as_bytes()).is_none() {
         Err(config_refusal(TOKEN_NOT_HEADER_TEXT))
     } else {

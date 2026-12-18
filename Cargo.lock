@@ -93,6 +93,7 @@ dependencies = [
  "jsonschema",
  "serde",
  "sonic-rs",
+ "syn 2.0.117",
 ]
 
 [[package]]

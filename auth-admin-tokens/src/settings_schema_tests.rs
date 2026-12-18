@@ -113,11 +113,9 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
     }
 }
 
-/// A 1.5 `token` that trims to empty (Rust's Unicode whitespace) or holds a byte that is not header
-/// text is refused by both the schema and `classify`; a header-text token with a visible character is
-/// admitted by both, its spaces and tabs kept.
+/// A legacy token must survive Bearer parsing, including the run of separator spaces.
 #[test]
-fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
+fn the_schema_and_classify_agree_on_legacy_token_bytes() {
     let validator = validator();
     for (token, accepted) in [
         (" ", false),
@@ -127,7 +125,11 @@ fn the_schema_and_classify_agree_on_blank_legacy_tokens() {
         ("\u{85}\u{a0}\u{1680}", false),
         ("\u{2000}\u{200a}\u{2028}\u{2029}", false),
         ("\u{202f}\u{205f}\u{3000}", false),
-        (" x ", true),
+        (" x ", false),
+        (" \tx", false),
+        ("\t ", false),
+        ("\t x ", true),
+        ("x y ", true),
         ("\tx", true),
         ("~!\"\\", true),
         ("\u{feff}", false),

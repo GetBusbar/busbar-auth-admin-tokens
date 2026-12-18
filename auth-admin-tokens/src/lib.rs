@@ -216,10 +216,10 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
     if let Some(digest) = canonical_digest(settings)? {
         return Ok(Some(Digests::one(digest)));
     }
-    let Some(texts) = digest_list_text(settings) else {
+    let Some(texts) = digest_list_text(settings).transpose()? else {
         return Ok(None);
     };
-    if texts.is_empty() || texts.len() > MAX_DIGESTS {
+    if texts.is_empty() {
         return Err(DIGEST_COUNT);
     }
     let mut digests = Digests {
@@ -245,9 +245,9 @@ pub(crate) fn canonical_digests(settings: &[u8]) -> Result<Option<Digests>, &'st
 }
 
 /// The list entries, decoded as [`json_string`], when the document is exactly `{"sha256": ["<value>",
-/// ...]}` (JSON whitespace between tokens). Any other entry (a number, a nested list) leaves it
-/// unmatched. More than [`MAX_DIGESTS`] + 1 entries are not collected.
-fn digest_list_text(settings: &[u8]) -> Option<Vec<Cow<'_, str>>> {
+/// ...]}` (JSON whitespace between tokens). A non-string within the limit leaves it unmatched.
+/// Refuse an overlong list before decoding the first excess entry.
+fn digest_list_text(settings: &[u8]) -> Option<Result<Vec<Cow<'_, str>>, &'static str>> {
     let mut rest = sha256_member(settings)?
         .strip_prefix('[')?
         .trim_start_matches(json_space);
@@ -256,10 +256,11 @@ fn digest_list_text(settings: &[u8]) -> Option<Vec<Cow<'_, str>>> {
         rest = after;
     } else {
         loop {
-            let (value, after) = json_string(rest)?;
-            if texts.len() <= MAX_DIGESTS {
-                texts.push(value);
+            if texts.len() == MAX_DIGESTS && !rest.is_empty() && !rest.starts_with(']') {
+                return Some(Err(DIGEST_COUNT));
             }
+            let (value, after) = json_string(rest)?;
+            texts.push(value);
             let after = after.trim_start_matches(json_space);
             if let Some(after) = after.strip_prefix(']') {
                 rest = after;
@@ -272,7 +273,7 @@ fn digest_list_text(settings: &[u8]) -> Option<Vec<Cow<'_, str>>> {
         .strip_prefix('}')?
         .trim_start_matches(json_space)
         .is_empty()
-        .then_some(texts)
+        .then_some(Ok(texts))
 }
 
 /// JSON whitespace: the four characters RFC 8259 allows between tokens.

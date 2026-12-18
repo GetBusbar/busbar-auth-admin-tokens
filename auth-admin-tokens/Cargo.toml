@@ -35,3 +35,5 @@ serde = { workspace = true }
 # serde_json is a transitive of this validator only (deny.toml DEP-3 wrapper row); this crate names
 # no serde_json, and the documents are written and read with sonic-rs.
 jsonschema = { workspace = true }
+# Compare parsed crate attributes in the unsafe-code policy test.
+syn = { workspace = true, features = ["extra-traits"] }

@@ -104,6 +104,24 @@ fn every_member_inherits_workspace_lints() {
     }
 }
 
+fn unsafe_policy(source: &str) -> syn::Result<(bool, bool)> {
+    let attrs = syn::parse_file(source)?.attrs;
+    Ok((
+        attrs.contains(&syn::parse_quote!(#![forbid(unsafe_code)])),
+        attrs.contains(&syn::parse_quote!(#![doc(test(attr(forbid(unsafe_code))))])),
+    ))
+}
+
+#[test]
+fn only_crate_attributes_establish_the_unsafe_policy() {
+    let source = r##"
+        //! Compiles under #![forbid(unsafe_code)]
+        const EXAMPLE: &str = "#![doc(test(attr(forbid(unsafe_code))))]";
+        mod nested { #![forbid(unsafe_code)] }
+    "##;
+    assert_eq!(unsafe_policy(source).unwrap(), (false, false));
+}
+
 #[test]
 fn every_crate_root_forbids_unsafe_code_and_lib_roots_in_doctests() {
     for ws in WORKSPACES {
@@ -128,15 +146,16 @@ fn every_crate_root_forbids_unsafe_code_and_lib_roots_in_doctests() {
                     continue;
                 }
                 found += 1;
-                let s = squash(&read(&p));
+                let (forbid, doctests) = unsafe_policy(&read(&p))
+                    .unwrap_or_else(|e| panic!("parse {}: {e}", p.display()));
                 assert!(
-                    s.contains("#![forbid(unsafe_code)]"),
+                    forbid,
                     "{}: crate root must carry #![forbid(unsafe_code)]",
                     p.display()
                 );
                 if is_lib {
                     assert!(
-                        s.contains("#![doc(test(attr(forbid(unsafe_code))))]"),
+                        doctests,
                         "{}: lib root must forbid unsafe_code in doctests",
                         p.display()
                     );

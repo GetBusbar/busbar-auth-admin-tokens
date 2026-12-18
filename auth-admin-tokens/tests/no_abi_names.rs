@@ -166,13 +166,24 @@ fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
     while let Some(c) = chars.next() {
         match c {
             '\\' if hashes == 0 => {
-                chars.next();
+                if chars.next() == Some('\n') {
+                    *line += 1;
+                }
             }
             '\n' => *line += 1,
             '"' if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => return,
             _ => {}
         }
     }
+}
+
+#[test]
+fn escaped_physical_newlines_count_toward_the_reported_line() {
+    let src = r#"const TEXT: &str = "one\
+        two\n\
+        three";
+use busbar_plugin_sdk::records;"#;
+    assert_eq!(scan(src), vec![(4, "busbar_plugin_sdk::records".into())]);
 }
 
 fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
