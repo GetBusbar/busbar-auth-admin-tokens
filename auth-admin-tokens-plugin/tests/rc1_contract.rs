@@ -79,6 +79,7 @@ fn wire() -> String {
         call(&[("authorization", b"Bearer wrong-secret-value")]),
     ];
     golden::auth(
+        &mut golden::answer_block(),
         &busbar_auth_admin_tokens::PLUGIN,
         TOK.as_bytes(),
         &calls,

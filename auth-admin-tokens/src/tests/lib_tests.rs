@@ -312,6 +312,27 @@ fn the_digest_list_reads_the_same_wherever_json_allows_whitespace() {
     assert!(matches!(canonical_digests(&not_utf8), Ok(None)));
 }
 
+#[test]
+fn the_ninth_digest_is_refused_before_decoding_it() {
+    let eight = (0..MAX_DIGESTS)
+        .map(|i| format!(r#""{i:064x}""#))
+        .collect::<Vec<_>>()
+        .join(",");
+    // Reading the unterminated string or the non-string would yield a shape error.
+    for tail in [r#""\u0061"#, "null]}"] {
+        let settings = format!(r#"{{"sha256":[{eight}, {tail}"#);
+        assert_eq!(
+            canonical_digests(settings.as_bytes()).err(),
+            Some(DIGEST_COUNT)
+        );
+    }
+    let trailing_comma = format!(r#"{{"sha256":[{eight}, ]}}"#);
+    assert!(matches!(
+        canonical_digests(trailing_comma.as_bytes()),
+        Ok(None)
+    ));
+}
+
 /// The canonical object holding a value that is no digest is refused as such (never echoed), and the
 /// digest of an empty token is refused.
 #[test]

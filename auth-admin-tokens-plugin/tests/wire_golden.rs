@@ -55,10 +55,14 @@ fn the_wire_is_the_recorded_golden() {
         ]),
     ];
     let plugin = &busbar_auth_admin_tokens::PLUGIN;
-    let mut wire = golden::auth(plugin, TOK.as_bytes(), &calls, |_| Vec::new());
-    wire += &golden::auth(plugin, TWO, &calls[..5], |_| Vec::new());
-    wire += &golden::auth(plugin, BARE, &calls[..3], |_| Vec::new());
-    wire += &golden::auth(plugin, LITERAL, &calls[..3], |_| Vec::new());
+    let mut block = golden::answer_block();
+    let mut record = |settings: &[u8], calls: &[AuthCall<'_>]| {
+        golden::auth(&mut block, plugin, settings, calls, |_| Vec::new())
+    };
+    let mut wire = record(TOK.as_bytes(), &calls);
+    wire += &record(TWO, &calls[..5]);
+    wire += &record(BARE, &calls[..3]);
+    wire += &record(LITERAL, &calls[..3]);
     for refused in [
         br#"{"sha256":"zz"}"#.as_slice(),
         br#"{"sha256":"E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"}"#,
@@ -71,7 +75,7 @@ fn the_wire_is_the_recorded_golden() {
         br#""short""#,
         br#"7"#,
     ] {
-        wire += &golden::auth(plugin, refused, &[], |_| Vec::new());
+        wire += &record(refused, &[]);
     }
     assert!(
         wire == std::hint::black_box(include_str!("wire_golden.txt")),

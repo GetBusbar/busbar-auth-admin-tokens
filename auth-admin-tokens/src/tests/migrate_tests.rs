@@ -6,7 +6,9 @@
 //! the canonical object back through `Open::settled` run on a real host in the conformance cases
 //! (`testing/conformance/cases.toml`).
 
-use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_NOT_HEADER_TEXT};
+use crate::migrate::{
+    classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_LEADING_SPACE, TOKEN_NOT_HEADER_TEXT,
+};
 use crate::{digest_bytes, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
 use busbar_plugin_sdk::fail::refused;
 
@@ -144,16 +146,28 @@ fn a_whitespace_only_literal_token_is_refused_as_blank() {
     }
 }
 
-/// A usable literal is kept byte for byte: surrounding white space is part of the token, not trimmed.
+#[test]
+fn a_leading_separator_space_requires_rotation_without_echoing_the_literal() {
+    for prefix in [" ", "  ", " \\t", "\\u0020"] {
+        let doc = format!(r#"{{"token":"{prefix}{SECRET}"}}"#);
+        let refusal = classify(doc.as_bytes()).unwrap_err();
+        assert_eq!(refusal.code(), refused::R_CONFIG);
+        assert_eq!(refusal.text(), TOKEN_LEADING_SPACE);
+        assert!(refusal.text().contains("rotate"));
+        assert!(!refusal.text().contains(SECRET));
+    }
+}
+
+/// A usable literal keeps leading tabs, internal spaces and trailing whitespace.
 #[test]
 fn a_literal_token_with_content_is_still_accepted_unchanged() {
     for (doc, want) in [
         (format!("{{\"token\":\"{SECRET}\"}}"), SECRET.to_owned()),
         (
-            format!("{{\"token\":\" \\t{SECRET}\\t\"}}"),
-            format!(" \t{SECRET}\t"),
+            format!("{{\"token\":\"\\t {SECRET}\\t\"}}"),
+            format!("\t {SECRET}\t"),
         ),
-        (r#"{"token":" x "}"#.to_owned(), " x ".to_owned()),
+        (r#"{"token":"x "}"#.to_owned(), "x ".to_owned()),
         (
             r#"{"token":"~!a\"b\\c"}"#.to_owned(),
             "~!a\"b\\c".to_owned(),
