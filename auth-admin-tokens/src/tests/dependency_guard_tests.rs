@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Enforces that this crate uses `sonic-rs` without declaring or naming `serde_json` directly.
+//! DEP-3 (JSON is sonic-rs): this crate declares no direct dependency on the serde JSON crate,
+//! normal or dev, and no source of it names that crate. The dev-only schema validator still pulls
+//! it in transitively; deny.toml records that as a wrapper row (DES-admin-token-migrate-remaining
+//! r3 §3 MR-P item 4).
 
-/// Assembled dynamically so this test file does not trigger its own source scan.
+/// The crate name, assembled so this file does not name it.
 const BANNED: &str = concat!("serde", "_json");
 
 #[test]
