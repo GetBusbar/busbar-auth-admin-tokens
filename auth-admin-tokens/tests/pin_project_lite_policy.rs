@@ -1,5 +1,4 @@
-//! Dependency policy (Aikido 66266449): no lockfile of this repository may resolve
-//! `pin-project-lite` below 0.2.19.
+//! Enforces that all repository lockfiles resolve `pin-project-lite` at 0.2.19 or newer.
 
 /// `(major, minor, patch, stable)`: SemVer orders a prerelease before its release, so a version
 /// with a `-pre` part sorts below the same triple without one. Build metadata is ignored.

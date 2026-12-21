@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open, every verify: an admitted token, each refusal) was recorded from the image before
-//! its port to the typed interface, and the image must answer exactly it. A changed byte fails here with the
-//! transcript. Host crypto is the recorder's stand-in: the SHA-256 of `tok` is `746f6b` then 29 zero bytes.
+//! Byte-for-byte wire golden transcript test (`wire_golden.txt`) under deterministic host crypto (`SHA-256("tok") = 746f6b00..`).
 
 mod golden;
 
 use golden::AuthCall;
 
-/// The digest of `tok` under the recorder's host crypto.
 const TOK: &str =
     r#"{"sha256":"746f6b0000000000000000000000000000000000000000000000000000000000"}"#;
-/// Two digests: `tok` and `other` (`6f74686572` then zeros).
 const TWO: &[u8] = br#"{"sha256":["746f6b0000000000000000000000000000000000000000000000000000000000","6f74686572000000000000000000000000000000000000000000000000000000"]}"#;
-/// The 1.5 shapes: a bare digest string and a literal token.
 const BARE: &[u8] = br#""746F6B0000000000000000000000000000000000000000000000000000000000""#;
 const LITERAL: &[u8] = br#"{"token":"tok"}"#;
 

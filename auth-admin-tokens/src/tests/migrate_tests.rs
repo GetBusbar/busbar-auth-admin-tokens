@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's own settings migration, the pure part: which earlier shape a document is, and what it
-//! refuses (ARC-5: the owner migrates; core never knows the shape). Hashing a literal token and handing
-//! the canonical object back through `Open::settled` run on a real host in the conformance cases
-//! (`testing/conformance/cases.toml`).
+//! Unit tests for legacy settings shape classification and secret-free refusals.
 
 use crate::migrate::{
     classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_LEADING_SPACE, TOKEN_NOT_HEADER_TEXT,
@@ -123,9 +120,6 @@ fn config_diagnostics_describe_supported_values() {
     );
 }
 
-/// A 1.5 literal `token` that trims to empty (spaces, tabs, newlines, Unicode white space) is as blank
-/// as an empty one and is refused with the same text, as 1.5.5 refused it on boot and reload; a list
-/// in `token` is no literal and is refused too, whatever its entries.
 #[test]
 fn a_whitespace_only_literal_token_is_refused_as_blank() {
     for doc in [
