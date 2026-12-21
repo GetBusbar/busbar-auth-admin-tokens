@@ -4,13 +4,12 @@
 //! Verifies the embedded JSON Schema agrees with the settings reader and legacy shape classifier.
 
 use super::*;
-use sonic_rs::json;
+use busbar_plugin_sdk::json::{json, parse_foreign, to_vec};
 
-/// Uses `sonic_rs::Deserializer` directly rather than `from_str` because `arbitrary_precision`
-/// otherwise hands numbers to foreign visitors as 1-entry maps, breaking `maxItems: 8`.
-fn read_document<'de, T: serde::Deserialize<'de>>(bytes: &'de [u8]) -> T {
-    let mut reader = sonic_rs::Deserializer::from_slice(bytes);
-    T::deserialize(&mut reader).expect("JSON document")
+/// Uses `parse_foreign` so `arbitrary_precision` numbers are handed to `jsonschema` as plain
+/// numbers rather than 1-entry maps, keeping `maxItems: 8` intact.
+fn read_document<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
+    parse_foreign(bytes).expect("JSON document")
 }
 
 fn validator() -> jsonschema::Validator {
@@ -42,7 +41,7 @@ fn the_schema_and_the_reader_agree_on_the_canonical_object() {
         (json!({"sha256": 1}), false),
         (json!({"sha256": null}), false),
     ] {
-        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
+        let bytes = to_vec(&settings).expect("settings JSON");
         assert_eq!(
             schema_accepts(&validator, &bytes),
             accepted,
@@ -94,7 +93,7 @@ fn the_schema_admits_the_earlier_shapes_migrate_reads() {
         (json!([digest]), false),
         (json!(null), false),
     ] {
-        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
+        let bytes = to_vec(&settings).expect("settings JSON");
         assert_eq!(
             schema_accepts(&validator, &bytes),
             accepted,
@@ -134,7 +133,7 @@ fn the_schema_and_classify_agree_on_legacy_token_bytes() {
         ("x\u{e9}", false),
         ("operator-token", true),
     ] {
-        let bytes = sonic_rs::to_vec(&json!({ "token": token })).expect("settings JSON");
+        let bytes = to_vec(&json!({ "token": token })).expect("settings JSON");
         assert_eq!(
             schema_accepts(&validator, &bytes),
             accepted,
@@ -163,7 +162,7 @@ fn the_schema_and_classify_agree_on_bare_digest_padding() {
         ("\u{200b}", false),
         ("\u{180e}", false),
     ] {
-        let bytes = sonic_rs::to_vec(&format!("{pad}{digest}{pad}")).expect("settings JSON");
+        let bytes = to_vec(&format!("{pad}{digest}{pad}")).expect("settings JSON");
         assert_eq!(
             schema_accepts(&validator, &bytes),
             accepted,
@@ -205,7 +204,7 @@ fn admin_schema_refuses_empty_legacy_digest() {
             false,
         ),
     ] {
-        let bytes = sonic_rs::to_vec(&digest).expect("settings JSON");
+        let bytes = to_vec(&digest).expect("settings JSON");
         assert_eq!(
             migrate::classify(&bytes).is_ok(),
             accepted,
@@ -238,7 +237,7 @@ fn the_schema_and_the_reader_agree_on_digest_lists() {
         (json!({"sha256": [one, 1]}), false),
         (json!({"sha256": [[one]]}), false),
     ] {
-        let bytes = sonic_rs::to_vec(&settings).expect("settings JSON");
+        let bytes = to_vec(&settings).expect("settings JSON");
         assert_eq!(
             schema_accepts(&validator, &bytes),
             accepted,
