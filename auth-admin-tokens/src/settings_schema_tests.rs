@@ -1,30 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The describe-time schema and the settings reader agree on representative settings: every canonical
-//! object the schema accepts the reader takes, and every one it refuses the reader refuses; the
-//! earlier shapes the schema admits are the ones `migrate` classifies.
+//! Verifies the embedded JSON Schema agrees with the settings reader and legacy shape classifier.
 
 use super::*;
 use sonic_rs::json;
 
-/// Read `bytes` with sonic-rs into the validator's own document type (DEP-3: this crate names no
-/// other JSON crate; the type is inferred at the call). The plain sonic-rs deserializer is used,
-/// not `sonic_rs::from_str`: with sonic-rs's `arbitrary_precision` feature on, `from_str` hands a
-/// foreign visitor each number as a private one-entry map, which the validator's document type
-/// takes for an object, so `maxItems: 8` would no longer be an integer.
+/// Uses `sonic_rs::Deserializer` directly rather than `from_str` because `arbitrary_precision`
+/// otherwise hands numbers to foreign visitors as 1-entry maps, breaking `maxItems: 8`.
 fn read_document<'de, T: serde::Deserialize<'de>>(bytes: &'de [u8]) -> T {
     let mut reader = sonic_rs::Deserializer::from_slice(bytes);
     T::deserialize(&mut reader).expect("JSON document")
 }
 
-/// The embedded schema's validator.
 fn validator() -> jsonschema::Validator {
     let schema = read_document(SETTINGS_SCHEMA.as_bytes());
     jsonschema::validator_for(&schema).expect("valid settings schema")
 }
 
-/// Whether the schema accepts `bytes`, read with sonic-rs into the validator's document type.
 fn schema_accepts(validator: &jsonschema::Validator, bytes: &[u8]) -> bool {
     let instance = read_document(bytes);
     validator.is_valid(&instance)
@@ -226,8 +219,6 @@ fn admin_schema_refuses_empty_legacy_digest() {
     }
 }
 
-/// r3.1 §6 (DES-admin-token-migrate-remaining r3 §3 MR-P item 1): `sha256` is one digest or a list
-/// of 1 to 8 distinct digests, none the empty-token digest, and the reader agrees.
 #[test]
 fn the_schema_and_the_reader_agree_on_digest_lists() {
     let validator = validator();

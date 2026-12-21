@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! GAP-021-08 contract tests for the admin-tokens plugin, read off the real image's answers (the golden
-//! recorder's transcript, decoded frame by frame): an admitted operator token is the fixed `admin` principal
-//! with FULL scope (no group or claim narrows it), is never cached (`F_CACHE_S` 0), and the credential line is
-//! declared as a carrier so core strips it upstream (the plugin writes no strip of its own). Refusals carry no
-//! identity and never echo the presented token.
+//! Wire contract tests verifying admin principal admission, carrier declaration, and secret-free refusals.
 
 mod golden;
 
@@ -36,7 +32,6 @@ fn call<'a>(headers: &'a [(&'a str, &'a [u8])]) -> AuthCall<'a> {
     }
 }
 
-/// The transcript line `label`: its status and answer bytes.
 fn line(wire: &str, label: &str) -> (u32, Vec<u8>) {
     let row = wire
         .lines()
@@ -56,7 +51,6 @@ fn line(wire: &str, label: &str) -> (u32, Vec<u8>) {
     (status, bytes)
 }
 
-/// The top-level frames of an answer: (tag, body).
 fn frames(bytes: &[u8]) -> Vec<(u16, Vec<u8>)> {
     let mut out = Vec::new();
     let mut at = 0;

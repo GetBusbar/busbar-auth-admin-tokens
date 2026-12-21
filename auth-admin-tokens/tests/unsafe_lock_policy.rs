@@ -1,6 +1,4 @@
-//! Unsafe-code lock policy (LR-168, LR-187): no first-party crate may use `unsafe`.
-//! Checks the workspace lint, member inheritance, crate-root `forbid`, doctest `forbid`, and that
-//! no source file relaxes the lint.
+//! Enforces `#![forbid(unsafe_code)]` across workspace lints, crate roots, doctests, and all source files.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,7 +76,6 @@ fn every_workspace_forbids_unsafe_code() {
             "{ws}/Cargo.toml: [workspace.lints.rust] must set unsafe_code = \"forbid\""
         );
     }
-    // The inheritance and no-relaxation rules ride on this RED test: on dev they already hold, so as standalone tests they would not show the bug.
     every_member_inherits_workspace_lints();
     no_source_file_relaxes_the_lint();
 }

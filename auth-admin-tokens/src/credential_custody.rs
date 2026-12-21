@@ -15,7 +15,7 @@ enum Outcome {
     Refused(String),
 }
 
-// Functional fixtures are synthetic. Never call this owned native oracle with a Q24 canary.
+// Synthetic fixtures only; never pass real secret canaries to this owned oracle.
 fn previous(settings: &[u8]) -> Outcome {
     let Ok(value) = sonic_rs::from_slice::<Value>(settings) else {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());

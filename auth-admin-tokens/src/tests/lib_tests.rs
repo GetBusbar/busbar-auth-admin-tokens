@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Tests for `auth-admin-tokens/src/lib.rs`: the pure parts (carrier parsing, the fold, the settings
-//! reader). The plugin's behaviour through its door (describe, open, verify, the digest on a real
-//! host) is the conformance runner's, in `testing/conformance/cases.toml`.
+//! Unit tests for Bearer header parsing, multi-line verification fold, and canonical digest parsing.
 
 use super::*;
 use crate::cold::{NOT_TEXT, NO_TOKEN};
@@ -13,20 +11,15 @@ use busbar_plugin_sdk::host::CryptoErr;
 use busbar_plugin_sdk::types::Status;
 use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
-/// The digest of `secret` as the plugin holds it (SHA-256 of the bytes `secret`).
 const SECRET_DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 
-/// The settings document for the digest `d`: the object the plugin takes.
 fn settings_of(d: &str) -> String {
     format!("{{\"sha256\":\"{d}\"}}")
 }
 
-/// A stand-in compare for the fold's structure: only the token `secret` matches. The real compare
-/// ([`token_matches`]) needs a host's digest and runs in the conformance cases.
 fn is_secret(token: &[u8]) -> Result<bool, CryptoErr> {
     Ok(token == b"secret")
 }
-/// The fold over at most one Bearer line, as `verify` runs it.
 fn fold(bearer: Option<&str>) -> Verdict {
     judge(bearer.map(str::as_bytes).into_iter(), is_secret).expect("the comparison succeeds")
 }
@@ -120,7 +113,7 @@ fn a_bearer_of_only_spaces_and_tabs_carries_no_token() {
     assert_eq!(bearer_line(b"Bearer   \tx\t "), Ok(Some(&b"\tx\t "[..])));
 }
 
-/// A Bearer whose value is not header text presents nothing, as 1.5.5 read it.
+/// Non-header-text Bearer values are rejected as absent.
 #[test]
 fn a_bearer_that_is_not_header_text_is_absent_as_in_1_5_5() {
     for value in [

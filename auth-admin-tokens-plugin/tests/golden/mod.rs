@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The wire golden recorder for an auth image (test code; the engine's busbar-plugin-test `golden::auth`, which this
-//! repository does not link): drives the linked image through its real entries, the crossings core makes, and
-//! records every answer byte for byte, one line per crossing: `<label> <status> <hex>`. Equal transcripts are
-//! identical wire bytes. NEEDs are answered by the caller (`answer` builds one NEED_RES block); each step is
-//! recorded. Host crypto is a deterministic stand-in (see `Fixed`): a transcript never depends on keys or
-//! randomness, and a test can build the digest a setting must hold by hand.
+//! Wire golden test recorder for an auth plugin image with deterministic host crypto (`Fixed`).
 
 use std::fmt::Write as _;
 
@@ -21,9 +16,7 @@ use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, St
 use busbar_plugin_sdk::host_side::watch::{ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME};
 use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Status, Str};
 
-/// Deterministic host crypto: a digest or MAC of N bytes is `key ‖ data` cut or zero-padded to N (SHA-256 of
-/// "tok" is `746f6b` then 29 zero bytes); a signature verifies when it equals the message; random bytes are 0x5a;
-/// a signature is the message.
+/// Deterministic host crypto: digests/MACs truncate or zero-pad `key || data`; random fills 0x5a.
 struct Fixed;
 
 fn fixed(len: usize, parts: &[&[u8]]) -> Vec<u8> {
@@ -80,23 +73,17 @@ impl HostCrypto for Fixed {
 
 static HOST: Host = host::<Fixed>();
 
-/// Allocate the reply cap once for all crossings in a test.
 pub fn answer_block() -> Vec<u8> {
     vec![0; 16 << 20]
 }
 
-/// The instance slot every crossing runs as. Core runs each entry under the SDK's entry guard
-/// (`entry::guard_fixed`, IF §10.7): the slot is the thread's entry owner for the call, so host `random` and
-/// `crypto` serve it (outside an entry they answer RNG) and their arena is reclaimed at the entry's exit.
+/// Entry owner slot for `entry::guard_fixed` so host `random`/`crypto` serve calls and reclaim arena memory on exit.
 const SLOT: u32 = 1;
 
-/// A method's entry index (its slot), as core's guard records it.
 fn entry_of(slot: usize) -> u8 {
     u8::try_from(slot).expect("a method slot below 56")
 }
 
-/// One crossing, recorded as a line: `f` runs as entry `entry_index` of [`SLOT`] inside the entry guard, over a
-/// reusable answer block. Returns its answer bytes.
 fn cross(
     block: &mut [u8],
     log: &mut String,
@@ -119,14 +106,11 @@ fn cross(
     bytes
 }
 
-/// Drops `handle` (an instance's close, a session's cancel: entries with no answer) inside the entry guard, as core
-/// releases it.
 fn release<T>(entry_index: u8, handle: T) {
     let _ = entry::guard_fixed(SLOT, entry_index, &mut [], |_| drop(handle));
 }
 
-/// The answer as recorded. An `open` answer's INSTANCE record body is the boxed instance's heap address (a per-run
-/// handle), so it is written as a fixed zero placeholder; the records are parsed and every other byte is kept.
+/// Zero out the per-run heap address in `open` INSTANCE records so transcripts are deterministic.
 fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
     let mut bytes = answer.to_vec();
     if label != "open" && !label.starts_with("open.") {
@@ -145,15 +129,12 @@ fn recorded(label: &str, answer: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// The record head at `at` (tag u16, reserved u16, body length u32; native-endian): its tag and body length.
 fn record_head(bytes: &[u8], at: usize) -> Option<(u16, usize)> {
     let rec_tag = u16::from_ne_bytes(bytes.get(at..at + 2)?.try_into().ok()?);
     let len = u32::from_ne_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?);
     Some((rec_tag, usize::try_from(len).ok()?))
 }
-/// One crossing of an auth transcript.
 pub enum AuthCall<'a> {
-    /// The sync `verify` over an `AuthReq` view: method, path, authority, headers, body, issued, flags, now_s.
     Verify {
         method: &'a str,
         path: &'a str,
@@ -166,8 +147,6 @@ pub enum AuthCall<'a> {
     },
 }
 
-/// An auth image's transcript: describe; check, then open, with `settings`; then each verify of `calls`, answering each
-/// NEED step of an open that asks NEEDs with `answer(need records)`.
 pub fn auth(
     block: &mut [u8],
     plugin: &'static LinkedPlugin,
