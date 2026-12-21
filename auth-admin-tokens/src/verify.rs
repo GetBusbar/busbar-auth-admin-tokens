@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The per-call path of `verify`, under the request-path marker: the Bearer off each `authorization`
-//! line, the fold over every presented copy, the digest compare. The settings reader stays in the crate
-//! root, outside the marker.
+//! Request-path Bearer extraction and constant-time SHA-256 verification.
 
 use busbar_plugin_sdk::host::{CryptoErr, Digest, Hash, HostExt};
 use busbar_plugin_sdk::typed::auth::{Answer, Deny, Now, Request, Verdict as Admit};
@@ -13,8 +11,7 @@ use crate::cold::{self, NOT_TEXT, NO_TOKEN};
 
 use crate::{Digests, Sha256, ADMIN_TOKENS_PRINCIPAL_ID, AUTHORIZATION_HEADER, BEARER_SCHEME};
 
-/// A field value as header text (as `HeaderValue::to_str`): visible ASCII, space or tab; any other
-/// byte makes the value no text at all.
+/// Validate HTTP header text (visible ASCII, space, or tab).
 pub(crate) fn header_text(value: &[u8]) -> Option<&[u8]> {
     value
         .iter()
@@ -22,12 +19,8 @@ pub(crate) fn header_text(value: &[u8]) -> Option<&[u8]> {
         .then_some(value)
 }
 
-/// The Bearer token off one `authorization` line: the scheme matched case-insensitively, then the
-/// scheme's separator, one or more ASCII spaces (RFC 6750 §2.1), consumed as a run; every token byte
-/// after it is preserved. A tab is not a separator, and a leading space leaves the scheme empty.
-/// `Ok(None)` is another scheme, a silent absence. `Err` is a line read as absent that says why in
-/// the log: a value that is not header text, or a Bearer with no token. A token of only spaces and
-/// tabs (the only whitespace header text holds) is blank: no token, never compared.
+/// Extract a Bearer token per RFC 6750 §2.1 (consuming the run of ASCII space separators).
+/// Returns `Ok(None)` for other schemes, or `Err` with a static log reason for invalid/empty Bearer lines.
 pub(crate) fn bearer_line(value: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     let text = header_text(value).ok_or(NOT_TEXT)?;
     let (scheme, rest) = match text.iter().position(|&b| b == b' ') {
@@ -47,30 +40,15 @@ pub(crate) fn bearer_line(value: &[u8]) -> Result<Option<&[u8]>, &'static str> {
     Ok(Some(token))
 }
 
-/// What the fold decides.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    /// No credential presented: not this plugin's (a chain that ends all-`Pass` is denied).
     Pass,
-    /// The operator identity.
     Identity,
-    /// A credential was presented and does not match.
     Reject,
 }
 
-/// Judge every presented Bearer (`bearers`, off the `authorization` lines), asking `matches`
-/// ([`token_matches`] against the configured digest) of each as it is read: nothing is collected.
-///
-/// Timing stance: every presented copy is evaluated, with no short circuit. Successful comparisons
-/// fold with bitwise AND, so the count of compares does not depend on which copies match. Candidates
-/// are SHA-256-hashed before the constant-time compare, so it runs over fixed-length digests and
-/// reveals neither the configured token's length nor a partial match.
-///
-/// No credential presented is `Pass`. The Bearer presented on more than one line matches only if
-/// every copy does. A credential presented and not matching is a wrong credential, whatever its
-/// shape: `Reject`, terminal in the admin chain. A JWS/JWT-shaped wrong token is not passed on to
-/// the next `admin_auth:` module. The first digest error takes precedence over any credential
-/// verdict after every copy has been evaluated.
+/// Evaluate every presented Bearer without short-circuiting so compare count does not leak matches;
+/// all copies must match, and any host digest error takes precedence over the verdict.
 pub(crate) fn judge<'a>(
     bearers: impl Iterator<Item = &'a [u8]>,
     mut matches: impl FnMut(&[u8]) -> Result<bool, CryptoErr>,
@@ -99,10 +77,7 @@ pub(crate) fn judge<'a>(
     })
 }
 
-/// Whether `token` is one of the configured admin tokens: its SHA-256 digest (through the host's
-/// crypto), hashed once and compared in constant time with every configured digest, with no short
-/// circuit, so the work depends only on how many digests are configured. Returns the host error if
-/// the digest could not be computed.
+/// Hash `token` with SHA-256 and constant-time compare against every configured digest without short-circuiting.
 pub(crate) fn token_matches(
     h: &impl HostExt,
     token: &[u8],
@@ -124,8 +99,6 @@ impl Digests {
     }
 }
 
-/// Every presented `authorization` line (for its Bearer) put to the fold in one call: a Bearer sent on
-/// more than one line matches only if every copy does. `Auth::verify` delegates here.
 pub(crate) fn verify<'w>(
     digests: &Digests,
     cx: Ctx<'_>,
