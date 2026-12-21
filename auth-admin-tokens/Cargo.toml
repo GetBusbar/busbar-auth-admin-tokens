@@ -24,16 +24,15 @@ golden = ["busbar-plugin-sdk/host"]
 
 [dependencies]
 # The one busbar crate this plugin names: the plugin SDK, pinned by git rev in the workspace root.
-busbar-plugin-sdk = { workspace = true, features = ["codec"] }
-# The settings migration reads an older settings document (a bare string, a 1.5 `token` object); the
-# runtime settings reader is hand-written and takes no JSON crate. sonic-rs is the sanctioned parser.
-sonic-rs = { workspace = true }
+# Feature `json` supplies the zero-copy borrowed RFC 8259 reader for legacy settings migration;
+# the runtime settings reader is hand-written and takes no JSON crate.
+busbar-plugin-sdk = { workspace = true, features = ["codec", "json"] }
 serde = { workspace = true }
 
 [dev-dependencies]
 # Dev-only: the schema test validates the embedded schema against representative documents. Its
-# serde_json is a transitive of this validator only (deny.toml DEP-3 wrapper row); this crate names
-# no serde_json, and the documents are written and read with sonic-rs.
+# JSON parser is transitive only (deny.toml DEP-3 wrapper row); this crate reads and writes
+# documents through busbar-plugin-sdk::json.
 jsonschema = { workspace = true }
 # Compare parsed crate attributes in the unsafe-code policy test.
 syn = { workspace = true, features = ["extra-traits"] }

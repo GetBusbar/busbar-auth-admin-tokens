@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 //! Actual native settings classifier compatibility and custody regressions.
 
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{exceeds_max_depth, Deserializer as JsonDeserializer, Value};
+use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::migrate::{classify, Older, BARE_NOT_A_DIGEST, TOKEN_EMPTY, TOKEN_NOT_HEADER_TEXT};
 use crate::{digest_bytes, is_digest, Sha256, EMPTY_TOKEN_SHA256, SETTINGS_SHAPE};
@@ -15,43 +16,122 @@ enum Outcome {
     Refused(String),
 }
 
+enum OracleDoc {
+    Str(String),
+    Obj(Vec<(String, Value)>),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for OracleDoc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OracleVisitor;
+        impl<'de> Visitor<'de> for OracleVisitor {
+            type Value = OracleDoc;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON document")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Str(v.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Str(v))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    let value = map.next_value::<Value>()?;
+                    entries.push((key, value));
+                }
+                Ok(OracleDoc::Obj(entries))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(OracleDoc::Other)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Other)
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Other)
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Other)
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Other)
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OracleDoc::Other)
+            }
+        }
+        deserializer.deserialize_any(OracleVisitor)
+    }
+}
+
 // Synthetic fixtures only; never pass real secret canaries to this owned oracle.
 fn previous(settings: &[u8]) -> Outcome {
-    let Ok(value) = sonic_rs::from_slice::<Value>(settings) else {
+    if exceeds_max_depth(settings, 254) {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());
-    };
-    if let Some(text) = value.as_str() {
-        let digest = text.trim().to_ascii_lowercase();
-        return if is_digest(&digest) && digest != EMPTY_TOKEN_SHA256 {
-            Outcome::Digest(digest_bytes(&digest))
-        } else {
-            Outcome::Refused(BARE_NOT_A_DIGEST.to_owned())
-        };
     }
-    let Some(members) = value.as_object() else {
+    let Ok(text) = std::str::from_utf8(settings) else {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());
     };
-    let (1, Some(token)) = (members.len(), value.get("token")) else {
+    let mut de = JsonDeserializer::from_str(text);
+    de.disable_recursion_limit();
+    let Ok(doc) = OracleDoc::deserialize(&mut de) else {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());
     };
-    if let Some(reference) = token.as_object() {
-        return if reference.is_empty() {
-            Outcome::Refused(TOKEN_EMPTY.to_owned())
-        } else {
-            Outcome::Reference
-        };
+    if de.end().is_err() {
+        return Outcome::Refused(SETTINGS_SHAPE.to_owned());
     }
-    match token.as_str() {
-        Some(text) if text.trim().is_empty() => Outcome::Refused(TOKEN_EMPTY.to_owned()),
-        Some(text)
-            if text
-                .bytes()
-                .all(|b| b == b'\t' || (0x20..0x7f).contains(&b)) =>
-        {
-            Outcome::Literal(text.as_bytes().to_vec())
+    match doc {
+        OracleDoc::Str(text) => {
+            let digest = text.trim().to_ascii_lowercase();
+            if is_digest(&digest) && digest != EMPTY_TOKEN_SHA256 {
+                Outcome::Digest(digest_bytes(&digest))
+            } else {
+                Outcome::Refused(BARE_NOT_A_DIGEST.to_owned())
+            }
         }
-        Some(_) => Outcome::Refused(TOKEN_NOT_HEADER_TEXT.to_owned()),
-        None => Outcome::Refused(TOKEN_EMPTY.to_owned()),
+        OracleDoc::Obj(members) => {
+            let [entry] = members.as_slice() else {
+                return Outcome::Refused(SETTINGS_SHAPE.to_owned());
+            };
+            if entry.0 != "token" {
+                return Outcome::Refused(SETTINGS_SHAPE.to_owned());
+            }
+            let token = &entry.1;
+            if let Some(reference) = token.as_object() {
+                return if reference.is_empty() {
+                    Outcome::Refused(TOKEN_EMPTY.to_owned())
+                } else {
+                    Outcome::Reference
+                };
+            }
+            match token.as_str() {
+                Some(text) if text.trim().is_empty() => Outcome::Refused(TOKEN_EMPTY.to_owned()),
+                Some(text)
+                    if text
+                        .bytes()
+                        .all(|b| b == b'\t' || (0x20..0x7f).contains(&b)) =>
+                {
+                    Outcome::Literal(text.as_bytes().to_vec())
+                }
+                Some(_) => Outcome::Refused(TOKEN_NOT_HEADER_TEXT.to_owned()),
+                None => Outcome::Refused(TOKEN_EMPTY.to_owned()),
+            }
+        }
+        OracleDoc::Other => Outcome::Refused(SETTINGS_SHAPE.to_owned()),
     }
 }
 

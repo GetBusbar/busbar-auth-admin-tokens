@@ -5,11 +5,11 @@
 //! into canonical `{"sha256": ...}` returned via `Open::settled`.
 
 use busbar_plugin_sdk::host::{level, Digest, Hash, HostExt};
+use busbar_plugin_sdk::json::{BorrowedRaw, JsonType};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::typed::Fail;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use sonic_rs::{BorrowedRaw, JsonType};
 
 use crate::{
     config_refusal, digest_bytes, AdminTokens, Sha256, DIGEST_HEX_LEN, EMPTY_TOKEN_SHA256,
@@ -128,7 +128,7 @@ pub(crate) fn classify(settings: &[u8]) -> Result<Older, Fail> {
     classified
 }
 
-/// 76 KiB (19 x 4 KiB) stack scrub clearing sonic-rs SIMD parser spills for <=2-level settings JSON.
+/// 76 KiB (19 x 4 KiB) stack scrub clearing JSON parser spills for <=2-level settings JSON.
 const STACK_WIPE_FRAMES: usize = 19;
 
 /// Zero `frames` consecutive 4 KiB stack frames; `black_box` after recursion prevents frame reuse/elision.
@@ -148,8 +148,9 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
         return Err(config_refusal(SETTINGS_SHAPE));
     }
     let mut decoded = SecureVec::zeroed(settings.len());
-    let shape: EarlierShape<'_> = sonic_rs::from_slice_borrowed_native(settings, &mut decoded)
-        .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
+    let shape: EarlierShape<'_> =
+        busbar_plugin_sdk::json::from_slice_borrowed_native(settings, &mut decoded)
+            .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
     let token = match shape {
         EarlierShape::Bare(text) => {
             let text = text.trim();
@@ -185,7 +186,7 @@ fn read_shape(settings: &[u8]) -> Result<Older, Fail> {
     }
     let raw = token.as_json().as_bytes();
     let mut selected = SecureVec::zeroed(raw.len());
-    let literal: &str = sonic_rs::from_slice_borrowed(raw, &mut selected)
+    let literal: &str = busbar_plugin_sdk::json::from_slice_borrowed(raw, &mut selected)
         .map_err(|_| config_refusal(SETTINGS_SHAPE))?;
     // Keep the blank-token diagnostic and hash every byte of a usable literal.
     if literal.trim().is_empty() {

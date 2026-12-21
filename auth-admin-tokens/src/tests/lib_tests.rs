@@ -8,8 +8,8 @@ use crate::cold::{NOT_TEXT, NO_TOKEN};
 use crate::verify::*;
 use busbar_plugin_sdk::fail::failed::{F_LIMIT, F_UNAVAILABLE};
 use busbar_plugin_sdk::host::CryptoErr;
+use busbar_plugin_sdk::json::{parse_value, Value};
 use busbar_plugin_sdk::types::Status;
-use sonic_rs::{JsonContainerTrait, JsonValueTrait, Value};
 
 const SECRET_DIGEST: &str = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b";
 
@@ -444,7 +444,7 @@ fn the_settings_reader_agrees_with_a_json_parser() {
     let h = SECRET_DIGEST;
     let (head, tail) = h.split_at(32);
     let parsed = |settings: &[u8]| -> Option<Sha256> {
-        let value: Value = sonic_rs::from_slice(settings).ok()?;
+        let value: Value = parse_value(settings).ok()?;
         let object = value.as_object()?;
         if object.len() != 1 {
             return None;
