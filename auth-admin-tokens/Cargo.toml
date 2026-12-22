@@ -23,7 +23,8 @@ crate-type = ["rlib"]
 golden = ["busbar-plugin-sdk/host"]
 
 [dependencies]
-# The one busbar crate this plugin names: the plugin SDK, pinned by git rev in the workspace root.
+# The one busbar crate this plugin names: the plugin SDK, named by the `.busbar-ref` tag in the workspace root;
+# Cargo.lock records the commit.
 # Feature `json` supplies the zero-copy borrowed RFC 8259 reader for legacy settings migration;
 # the runtime settings reader is hand-written and takes no JSON crate.
 busbar-plugin-sdk = { workspace = true, features = ["codec", "json"] }
