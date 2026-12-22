@@ -38,9 +38,18 @@ fn scan(src: &str) -> Vec<(usize, String)> {
     let toks = tokens(src);
     let mut found = Vec::new();
     for i in 0..toks.len() {
-        if toks[i].1 == Tok::Word(ROOT.into()) && toks.get(i + 1).is_some_and(|t| t.1 == Tok::Path)
-        {
-            walk_tree(&toks, i + 2, &mut vec![ROOT.to_owned()], &mut found);
+        if toks[i].1 != Tok::Word(ROOT.into()) {
+            continue;
+        }
+        match toks.get(i + 1) {
+            Some((_, Tok::Path)) => {
+                walk_tree(&toks, i + 2, &mut vec![ROOT.to_owned()], &mut found);
+            }
+            // A renamed root would hide every later path, so the rename itself is refused.
+            Some((line, Tok::Word(next))) if next == "as" => {
+                found.push((*line, format!("{ROOT} as")));
+            }
+            _ => {}
         }
     }
     found
@@ -55,7 +64,10 @@ fn walk_tree(
     match toks.get(at) {
         Some((line, Tok::Word(seg))) => {
             prefix.push(seg.clone());
-            if banned(&prefix[1..]) {
+            let renamed = matches!(toks.get(at + 1), Some((_, Tok::Word(next))) if next == "as");
+            if renamed && prefix.len() == 2 && seg == "self" {
+                found.push((*line, format!("{ROOT}::self as")));
+            } else if banned(&prefix[1..]) {
                 found.push((*line, prefix.join("::")));
             }
             let end = if toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path) {
@@ -118,14 +130,27 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
                     word.push(c);
                 }
-                if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                if matches!(word.as_str(), "r" | "br") {
+                    let mut ahead = chars.clone();
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while ahead.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    match ahead.next() {
+                        Some('"') => {
+                            chars = ahead;
+                            skip_string(&mut chars, &mut line, hashes);
+                            continue;
+                        }
+                        // A raw identifier: drop the `r#` so the bare name is lexed next.
+                        Some(c)
+                            if word == "r" && hashes == 1 && (c.is_alphabetic() || c == '_') =>
+                        {
+                            chars.next();
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -172,6 +197,40 @@ fn escaped_physical_newlines_count_toward_the_reported_line() {
         three";
 use busbar_plugin_sdk::records;"#;
     assert_eq!(scan(src), vec![(4, "busbar_plugin_sdk::records".into())]);
+}
+
+#[test]
+fn renaming_the_sdk_root_is_reported() {
+    for src in [
+        "use busbar_plugin_sdk as sdk;\nuse sdk::records::X;",
+        "use busbar_plugin_sdk::{self as sdk};\nuse sdk::ffi::Y;",
+        "use busbar_plugin_sdk::{typed::auth::Verdict, self as sdk};",
+        "extern crate busbar_plugin_sdk as sdk;",
+    ] {
+        assert!(!scan(src).is_empty(), "the rename passed: {src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::typed::auth::{Verdict as Admit};",
+        "use busbar_plugin_sdk::typed::auth::{self as door};",
+    ] {
+        assert!(scan(src).is_empty(), "not a root rename: {src}");
+    }
+}
+
+#[test]
+fn raw_identifiers_do_not_hide_the_code_after_them() {
+    for src in [
+        "fn f(r#type: u8) {}\nuse busbar_plugin_sdk::records;",
+        "\nuse busbar_plugin_sdk::r#records;",
+        "const T: &str = r#\"busbar_plugin_sdk::records\"#;\nuse busbar_plugin_sdk::records;",
+        "const T: &[u8] = br\"busbar_plugin_sdk::records\";\nuse busbar_plugin_sdk::records;",
+    ] {
+        assert_eq!(
+            scan(src),
+            vec![(2, "busbar_plugin_sdk::records".into())],
+            "{src}"
+        );
+    }
 }
 
 fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
