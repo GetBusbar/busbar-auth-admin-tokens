@@ -174,6 +174,40 @@ use busbar_plugin_sdk::records;"#;
     assert_eq!(scan(src), vec![(4, "busbar_plugin_sdk::records".into())]);
 }
 
+#[test]
+fn renaming_the_sdk_root_is_reported() {
+    for src in [
+        "use busbar_plugin_sdk as sdk;\nuse sdk::records::X;",
+        "use busbar_plugin_sdk::{self as sdk};\nuse sdk::ffi::Y;",
+        "use busbar_plugin_sdk::{typed::auth::Verdict, self as sdk};",
+        "extern crate busbar_plugin_sdk as sdk;",
+    ] {
+        assert!(!scan(src).is_empty(), "the rename passed: {src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::typed::auth::{Verdict as Admit};",
+        "use busbar_plugin_sdk::typed::auth::{self as door};",
+    ] {
+        assert!(scan(src).is_empty(), "not a root rename: {src}");
+    }
+}
+
+#[test]
+fn raw_identifiers_do_not_hide_the_code_after_them() {
+    for src in [
+        "fn f(r#type: u8) {}\nuse busbar_plugin_sdk::records;",
+        "\nuse busbar_plugin_sdk::r#records;",
+        "const T: &str = r#\"busbar_plugin_sdk::records\"#;\nuse busbar_plugin_sdk::records;",
+        "const T: &[u8] = br\"busbar_plugin_sdk::records\";\nuse busbar_plugin_sdk::records;",
+    ] {
+        assert_eq!(
+            scan(src),
+            vec![(2, "busbar_plugin_sdk::records".into())],
+            "{src}"
+        );
+    }
+}
+
 fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).expect("src is readable") {
         let path = entry.expect("an entry").path();
