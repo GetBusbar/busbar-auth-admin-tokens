@@ -9,13 +9,14 @@
 /// The crate name, assembled so this file does not name it.
 const BANNED: &str = concat!("serde", "_json");
 
-/// Any mention outside a comment: a dependency key, or a renamed one's `package = ".."`.
+/// Any mention outside a comment, in either spelling: a dependency key, or a renamed one's `package = ".."`.
 fn declarations(manifest: &str) -> Vec<&str> {
     manifest
         .lines()
         .filter(|line| {
             line.split_once('#')
                 .map_or(*line, |(code, _)| code)
+                .replace('-', "_")
                 .contains(BANNED)
         })
         .collect()
