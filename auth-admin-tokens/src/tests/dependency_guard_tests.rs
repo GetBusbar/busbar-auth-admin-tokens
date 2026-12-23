@@ -9,19 +9,23 @@
 /// The crate name, assembled so this file does not name it.
 const BANNED: &str = concat!("serde", "_json");
 
-#[test]
-fn the_crate_declares_and_names_no_second_json_crate() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the crate manifest");
-    let declared: Vec<&str> = manifest
+/// Any mention outside a comment: a dependency key, or a renamed one's `package = ".."`.
+fn declarations(manifest: &str) -> Vec<&str> {
+    manifest
         .lines()
-        // Any mention outside a comment: a dependency key, or a renamed one's `package = ".."`.
         .filter(|line| {
             line.split_once('#')
                 .map_or(*line, |(code, _)| code)
                 .contains(BANNED)
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_crate_declares_and_names_no_second_json_crate() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the crate manifest");
+    let declared = declarations(&manifest);
     assert!(
         declared.is_empty(),
         "auth-admin-tokens declares {BANNED} (normal or dev): {declared:?}"

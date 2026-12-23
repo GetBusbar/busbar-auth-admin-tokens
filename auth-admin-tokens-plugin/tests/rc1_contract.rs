@@ -71,6 +71,8 @@ fn wire() -> String {
     let calls = [
         call(&[("authorization", b"Bearer tok")]),
         call(&[("authorization", b"Bearer wrong-secret-value")]),
+        call(&[("Authorization", b"Bearer tok")]),
+        call(&[("AUTHORIZATION", b"Bearer wrong-secret-value")]),
     ];
     golden::auth(
         &mut golden::answer_block(),
@@ -132,4 +134,13 @@ fn a_wrong_token_fails_closed_with_no_identity_and_never_echoes_the_token() {
             .map(|b| format!("{b:02x}"))
             .collect::<String>()
     ));
+}
+
+/// HTTP field names are case-insensitive: any casing is the same carrier, admitted or refused alike.
+#[test]
+fn the_authorization_header_name_matches_in_any_case() {
+    let wire = wire();
+    assert_eq!(line(&wire, "verify.2").0, 0, "a mixed-case name is read");
+    assert_eq!(line(&wire, "verify.2"), line(&wire, "verify.0"));
+    assert_eq!(line(&wire, "verify.3"), line(&wire, "verify.1"));
 }
