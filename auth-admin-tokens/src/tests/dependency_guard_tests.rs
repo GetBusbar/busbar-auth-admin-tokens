@@ -49,3 +49,17 @@ fn the_crate_declares_and_names_no_second_json_crate() {
     }
     assert!(named.is_empty(), "sources name {BANNED}: {named:?}");
 }
+
+/// Cargo reads `-` and `_` in a crate name as the same crate.
+#[test]
+fn the_hyphenated_spelling_is_a_declaration_too() {
+    let hyphenated = BANNED.replace('_', "-");
+    for line in [
+        format!("{hyphenated} = \"1\""),
+        format!("json = {{ package = \"{hyphenated}\", version = \"1\" }}"),
+        format!("[dev-dependencies.{hyphenated}]"),
+    ] {
+        assert_eq!(declarations(&line), [line.as_str()]);
+    }
+    assert!(declarations(&format!("serde = \"1\" # not {hyphenated}")).is_empty());
+}

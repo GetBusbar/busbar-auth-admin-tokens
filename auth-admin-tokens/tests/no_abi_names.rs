@@ -233,6 +233,68 @@ fn raw_identifiers_do_not_hide_the_code_after_them() {
     }
 }
 
+#[test]
+fn a_wildcard_that_reaches_a_wire_name_is_reported() {
+    for (src, named) in [
+        ("use busbar_plugin_sdk::*;", "busbar_plugin_sdk::*"),
+        (
+            "use busbar_plugin_sdk::{typed::Ctx, *};",
+            "busbar_plugin_sdk::*",
+        ),
+        (
+            "use busbar_plugin_sdk::host::*;",
+            "busbar_plugin_sdk::host::*",
+        ),
+        (
+            "use busbar_plugin_sdk::{codec, need::{*}};",
+            "busbar_plugin_sdk::need::*",
+        ),
+    ] {
+        assert_eq!(scan(src), vec![(1, named.into())], "{src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::typed::auth::*;",
+        "const N: u32 = 2 * busbar_plugin_sdk::host::level::INFO * 3;",
+    ] {
+        assert!(scan(src).is_empty(), "reaches no wire name: {src}");
+    }
+}
+
+#[test]
+fn binding_the_parent_module_of_a_wire_name_is_reported() {
+    for (src, named) in [
+        (
+            "use busbar_plugin_sdk::host;\nfn f(h: host::Host) {}",
+            "busbar_plugin_sdk::host",
+        ),
+        (
+            "use busbar_plugin_sdk::host as h;",
+            "busbar_plugin_sdk::host",
+        ),
+        (
+            "use busbar_plugin_sdk::{codec, need as n};",
+            "busbar_plugin_sdk::need",
+        ),
+        (
+            "use busbar_plugin_sdk::auth::{self, Marker};",
+            "busbar_plugin_sdk::auth::self",
+        ),
+        (
+            "use busbar_plugin_sdk::host::{self as h, HostExt};",
+            "busbar_plugin_sdk::host::self",
+        ),
+    ] {
+        assert_eq!(scan(src), vec![(1, named.into())], "{src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::host::{level, HostExt};",
+        "use busbar_plugin_sdk::{typed::auth as host, codec};",
+        "busbar_plugin_sdk::export!(PLUGIN);",
+    ] {
+        assert!(scan(src).is_empty(), "binds no wire parent: {src}");
+    }
+}
+
 fn scan_dir(dir: &std::path::Path, found: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).expect("src is readable") {
         let path = entry.expect("an entry").path();
