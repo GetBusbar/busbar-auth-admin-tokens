@@ -9,19 +9,24 @@
 /// The crate name, assembled so this file does not name it.
 const BANNED: &str = concat!("serde", "_json");
 
+/// Any mention outside a comment, in either spelling: a dependency key, or a renamed one's `package = ".."`.
+fn declarations(manifest: &str) -> Vec<&str> {
+    manifest
+        .lines()
+        .filter(|line| {
+            line.split_once('#')
+                .map_or(*line, |(code, _)| code)
+                .replace('-', "_")
+                .contains(BANNED)
+        })
+        .collect()
+}
+
 #[test]
 fn the_crate_declares_and_names_no_second_json_crate() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the crate manifest");
-    let declared: Vec<&str> = manifest
-        .lines()
-        // Any mention outside a comment: a dependency key, or a renamed one's `package = ".."`.
-        .filter(|line| {
-            line.split_once('#')
-                .map_or(*line, |(code, _)| code)
-                .contains(BANNED)
-        })
-        .collect();
+    let declared = declarations(&manifest);
     assert!(
         declared.is_empty(),
         "auth-admin-tokens declares {BANNED} (normal or dev): {declared:?}"
@@ -44,4 +49,18 @@ fn the_crate_declares_and_names_no_second_json_crate() {
         }
     }
     assert!(named.is_empty(), "sources name {BANNED}: {named:?}");
+}
+
+/// Cargo reads `-` and `_` in a crate name as the same crate.
+#[test]
+fn the_hyphenated_spelling_is_a_declaration_too() {
+    let hyphenated = BANNED.replace('_', "-");
+    for line in [
+        format!("{hyphenated} = \"1\""),
+        format!("json = {{ package = \"{hyphenated}\", version = \"1\" }}"),
+        format!("[dev-dependencies.{hyphenated}]"),
+    ] {
+        assert_eq!(declarations(&line), [line.as_str()]);
+    }
+    assert!(declarations(&format!("serde = \"1\" # not {hyphenated}")).is_empty());
 }

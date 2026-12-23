@@ -32,6 +32,8 @@ enum Tok {
     Open,
     Close,
     Comma,
+    Star,
+    Bang,
 }
 
 fn scan(src: &str) -> Vec<(usize, String)> {
@@ -64,19 +66,37 @@ fn walk_tree(
     match toks.get(at) {
         Some((line, Tok::Word(seg))) => {
             prefix.push(seg.clone());
-            let renamed = matches!(toks.get(at + 1), Some((_, Tok::Word(next))) if next == "as");
+            let next = toks.get(at + 1).map(|(_, tok)| tok);
+            let renamed = matches!(next, Some(Tok::Word(word)) if word == "as");
+            // A path that stops at a parent module binds it, and later `host::Host` paths have no
+            // root to scan. `export!` is the macro of that name, not the module.
+            let stops = !matches!(next, Some(Tok::Path | Tok::Bang));
             if renamed && prefix.len() == 2 && seg == "self" {
                 found.push((*line, format!("{ROOT}::self as")));
-            } else if banned(&prefix[1..]) {
+            } else if banned(&prefix[1..]) || (stops && binds_parent(&prefix[1..])) {
                 found.push((*line, prefix.join("::")));
             }
-            let end = if toks.get(at + 1).is_some_and(|t| t.1 == Tok::Path) {
+            let end = if next == Some(&Tok::Path) {
                 walk_tree(toks, at + 2, prefix, found)
+            } else if renamed {
+                // The alias is a local name, not a path segment.
+                at + 3
             } else {
                 at + 1
             };
             prefix.pop();
             end
+        }
+        Some((line, Tok::Star)) => {
+            let reaches_wire = match &prefix[1..] {
+                [] => true,
+                [module] => is_parent(module),
+                _ => false,
+            };
+            if reaches_wire {
+                found.push((*line, format!("{}::*", prefix.join("::"))));
+            }
+            at + 1
         }
         Some((_, Tok::Open)) => {
             let mut i = at + 1;
@@ -104,6 +124,19 @@ fn banned(path: &[String]) -> bool {
     }
 }
 
+fn is_parent(module: &str) -> bool {
+    PAIRS.iter().any(|(parent, _)| *parent == module)
+}
+
+/// Whether a path that ends here names a module holding a wire name: `host`, or `self` in `host::{self}`.
+fn binds_parent(path: &[String]) -> bool {
+    match path {
+        [module] => is_parent(module),
+        [module, last] => last == "self" && is_parent(module),
+        _ => false,
+    }
+}
+
 fn tokens(src: &str) -> Vec<(usize, Tok)> {
     let mut out = Vec::new();
     let (mut line, mut chars) = (1, src.chars().peekable());
@@ -125,6 +158,8 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('{', _, _) => out.push((line, Tok::Open)),
             ('}', _, _) => out.push((line, Tok::Close)),
             (',', _, _) => out.push((line, Tok::Comma)),
+            ('*', _, _) => out.push((line, Tok::Star)),
+            ('!', _, _) => out.push((line, Tok::Bang)),
             (c, _, _) if c.is_alphabetic() || c == '_' => {
                 let mut word = String::from(c);
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
@@ -230,6 +265,68 @@ fn raw_identifiers_do_not_hide_the_code_after_them() {
             vec![(2, "busbar_plugin_sdk::records".into())],
             "{src}"
         );
+    }
+}
+
+#[test]
+fn a_wildcard_that_reaches_a_wire_name_is_reported() {
+    for (src, named) in [
+        ("use busbar_plugin_sdk::*;", "busbar_plugin_sdk::*"),
+        (
+            "use busbar_plugin_sdk::{typed::Ctx, *};",
+            "busbar_plugin_sdk::*",
+        ),
+        (
+            "use busbar_plugin_sdk::host::*;",
+            "busbar_plugin_sdk::host::*",
+        ),
+        (
+            "use busbar_plugin_sdk::{codec, need::{*}};",
+            "busbar_plugin_sdk::need::*",
+        ),
+    ] {
+        assert_eq!(scan(src), vec![(1, named.into())], "{src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::typed::auth::*;",
+        "const N: u32 = 2 * busbar_plugin_sdk::host::level::INFO * 3;",
+    ] {
+        assert!(scan(src).is_empty(), "reaches no wire name: {src}");
+    }
+}
+
+#[test]
+fn binding_the_parent_module_of_a_wire_name_is_reported() {
+    for (src, named) in [
+        (
+            "use busbar_plugin_sdk::host;\nfn f(h: host::Host) {}",
+            "busbar_plugin_sdk::host",
+        ),
+        (
+            "use busbar_plugin_sdk::host as h;",
+            "busbar_plugin_sdk::host",
+        ),
+        (
+            "use busbar_plugin_sdk::{codec, need as n};",
+            "busbar_plugin_sdk::need",
+        ),
+        (
+            "use busbar_plugin_sdk::auth::{self, Marker};",
+            "busbar_plugin_sdk::auth::self",
+        ),
+        (
+            "use busbar_plugin_sdk::host::{self as h, HostExt};",
+            "busbar_plugin_sdk::host::self",
+        ),
+    ] {
+        assert_eq!(scan(src), vec![(1, named.into())], "{src}");
+    }
+    for src in [
+        "use busbar_plugin_sdk::host::{level, HostExt};",
+        "use busbar_plugin_sdk::{typed::auth as host, codec};",
+        "busbar_plugin_sdk::export!(PLUGIN);",
+    ] {
+        assert!(scan(src).is_empty(), "binds no wire parent: {src}");
     }
 }
 
