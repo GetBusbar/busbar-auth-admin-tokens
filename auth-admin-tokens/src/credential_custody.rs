@@ -80,7 +80,7 @@ impl<'de> Deserialize<'de> for OracleDoc {
 
 // Synthetic fixtures only; never pass real secret canaries to this owned oracle.
 fn previous(settings: &[u8]) -> Outcome {
-    if exceeds_max_depth(settings, 254) {
+    if exceeds_max_depth(settings, busbar_plugin_sdk::json::MAX_JSON_DEPTH) {
         return Outcome::Refused(SETTINGS_SHAPE.to_owned());
     }
     let Ok(text) = std::str::from_utf8(settings) else {
@@ -191,7 +191,7 @@ fn actual_classifier_preserves_native_members_first_keys_shapes_and_full_documen
 #[test]
 fn actual_classifier_preserves_native_depth_and_unknown_numeric_validation() {
     // No increased thread stack. The composed native stack producer is required by CI.
-    for depth in [0, 1, 16, 252, 253, 254, 255, 256] {
+    for depth in [0, 1, 16, 125, 126, 127, 128, 252, 256] {
         let input = format!(
             "{{\"token\":{{\"ref\":{}null{}}}}}",
             "[".repeat(depth),
